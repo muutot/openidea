@@ -1,0 +1,21 @@
+[package]
+name = "line-actions"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Line-anchored actions: shows OpenIDEA's native list popup at the caret line with ui.pick-at."
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+openidea-plugin = { path = "../../../sdk/rust/openidea-plugin" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

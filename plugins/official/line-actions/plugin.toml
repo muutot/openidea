@@ -1,0 +1,16 @@
+id = "muutot.line-actions"
+name = "Line Actions"
+version = "0.1.0"
+description = "Example of ui.pick-at: opens the IDE's native list popup at the caret line and acts on the chosen key."
+authors = ["Muu"]
+license = "Apache-2.0"
+categories = ["tools"]
+engines.openidea = "^1.22"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*"]
+
+[[contributes.commands]]
+id = "line-actions"
+title = "Line Actions: Choose an action for this line"
+category = "Line Actions"
+when = "editorFocus"
