@@ -130,9 +130,18 @@ fn detect_with_cmake_settings(
     detect_projects_matching(
         root,
         |dir| {
-            ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "pytest.ini", "tox.ini", "manage.py"]
-                .iter()
-                .any(|name| dir.join(name).is_file())
+            [
+                "pyproject.toml",
+                "setup.py",
+                "setup.cfg",
+                "Pipfile",
+                "requirements.txt",
+                "pytest.ini",
+                "tox.ini",
+                "manage.py",
+            ]
+            .iter()
+            .any(|name| dir.join(name).is_file())
                 || [".venv", "venv"]
                     .iter()
                     .any(|name| dir.join(name).join(PyEnv::bin_dir()).join(PyEnv::python_exe()).is_file())
@@ -1607,7 +1616,7 @@ fn uses_pytest(root: &Path) -> bool {
     {
         return true;
     }
-    ["requirements.txt", "requirements-dev.txt", "requirements_dev.txt", "dev-requirements.txt"]
+    ["requirements.txt", "requirements-dev.txt", "requirements_dev.txt", "dev-requirements.txt", "Pipfile"]
         .iter()
         .any(|f| read(&root.join(f)).is_some_and(|s| s.contains("pytest")))
 }
@@ -1740,7 +1749,16 @@ fn console_script_code(name: &str, module: &str, qualname: &str) -> String {
 
 /// Python configurations of the project at `root`, a folder of the opened project `top`.
 fn detect_python(top: &Path, root: &Path, out: &mut Vec<RunConfig>) {
-    let markers = ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "pytest.ini", "tox.ini", "manage.py"];
+    let markers = [
+        "pyproject.toml",
+        "setup.py",
+        "setup.cfg",
+        "Pipfile",
+        "requirements.txt",
+        "pytest.ini",
+        "tox.ini",
+        "manage.py",
+    ];
     let env = PyEnv::detect_within(top, root);
     // A project virtualenv or pixi environment marks a Python project too
     // (scripts + tests without packaging files).

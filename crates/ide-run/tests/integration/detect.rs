@@ -835,6 +835,22 @@ fn flask_and_fastapi_apps() {
 }
 
 #[test]
+fn pipfile_only_project_gets_python_configs() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let dir = project(&[
+        ("Pipfile", "[packages]\nflask = \"*\"\n[dev-packages]\npytest = \"*\"\n"),
+        ("app/__main__.py", ""),
+        ("app.py", "from flask import Flask\n\napp = Flask(__name__)\n"),
+    ]);
+    let c = detect(dir.path());
+    assert_eq!(ids(&c), ["flask:app", "python:module:app", "pytest"]);
+    assert_eq!(cmdline(find(&c, "flask:app")), format!("{python} -m flask run"));
+    assert_eq!(cmdline(find(&c, "python:module:app")), format!("{python} -m app"));
+    assert_eq!(cmdline(find(&c, "pytest")), "pytest");
+    assert!(find(&c, "pytest").is_test);
+}
+
+#[test]
 fn flask_and_fastapi_factories() {
     let python = if cfg!(windows) { "python" } else { "python3" };
 
