@@ -263,6 +263,9 @@ const tracksChanges = (n: VarNode) => (n.kind === "var" || n.kind === "watch") &
 /** Shared by every view: the variables pane remounts while the program runs between stops. */
 const valueChanges = new ValueChanges();
 
+const varKey = (n: VarNode) => n.key;
+const varLabel = (n: VarNode) => n.name;
+
 export interface VariablesViewProps {
   roots: VarRoot[];
   session: DebugSessionId | null;
@@ -312,6 +315,12 @@ export function VariablesView({
         [...children].map(([key, list]) => [key, pinnedFirst(hideNulls ? hideNullElements(key, list) : list, pins)]),
       ),
     [children, pins, hideNulls],
+  );
+
+  const varChildren = useCallback((n: VarNode) => shownChildren?.get(n.key), [shownChildren]);
+  const varExpandable = useCallback(
+    (n: VarNode) => n.reference > 0 && (session != null || !!children?.has(n.key)),
+    [session, children],
   );
 
   const shown = useRef({ session, generation });
@@ -732,10 +741,10 @@ export function VariablesView({
       <Tree<VarNode>
         jumpToSourceAction="debug.jumpToSource"
         roots={nodes}
-        getKey={(n) => n.key}
-        getLabel={(n) => n.name}
-        getChildren={(n) => shownChildren?.get(n.key)}
-        isExpandable={(n) => n.reference > 0 && (session != null || !!children?.has(n.key))}
+        getKey={varKey}
+        getLabel={varLabel}
+        getChildren={varChildren}
+        isExpandable={varExpandable}
         loadChildren={(n) => load(n)}
         expanded={expanded}
         onExpandedChange={(next) => setExpanded(next)}
