@@ -19,6 +19,7 @@ import type {
   DocumentInfo,
   EditorSettings,
   FileSettings,
+  FoldRange,
   OutlineItem,
   Settings,
   SyntaxHighlights,
@@ -656,6 +657,8 @@ export class DocModel {
       slot.reconfigure([setSyntaxHighlights.of(this.highlights.value)]);
     if (this.scriptRanges?.counter === this.changeCounter)
       slot.reconfigure([setScriptRanges.of(this.scriptRanges.value)]);
+    if (this.folds?.counter === this.changeCounter) slot.reconfigure([setBackendFolds.of(this.folds.value)]);
+    if (this.methodLines?.counter === this.changeCounter) slot.reconfigure([setMethodLines.of(this.methodLines.value)]);
   }
 
   removeSlot(slot: EditorSlot) {
@@ -785,6 +788,8 @@ export class DocModel {
     this.language = loadedSupport(this.desc);
     this.highlights = null;
     this.scriptRanges = null;
+    this.folds = null;
+    this.methodLines = null;
     this.highlightRetries = 0;
     this.setMeta({ language, uiMode: uiMode ?? this.desc?.name ?? null });
     for (const s of this.slots) {
@@ -812,6 +817,9 @@ export class DocModel {
   /** Last tree-sitter highlighting, for slots opened before the next refresh. */
   private highlights: { counter: number; value: SyntaxHighlights } | null = null;
   private scriptRanges: { counter: number; value: number[] } | null = null;
+  /** Last backend folds and method lines for the current changeCounter, re-sent to slots opened later (splits). */
+  private folds: { counter: number; value: FoldRange[] } | null = null;
+  private methodLines: { counter: number; value: number[] } | null = null;
   /** Fold-by-default has been applied (first folding ranges of the document). */
   private initialFolds = false;
   /** Signature of settings that require contributions to be rebuilt. */
@@ -989,6 +997,8 @@ export class DocModel {
       this.language = null;
       this.highlights = null;
       this.scriptRanges = null;
+      this.folds = null;
+      this.methodLines = null;
       if (!this.closed && this.paths.size) useOutline.setState(this.perPath([]));
       this.setMeta({ banner });
       for (const s of this.slots) {
@@ -1053,6 +1063,7 @@ export class DocModel {
       return;
     }
     if (folds.status === "fulfilled") {
+      this.folds = { counter, value: folds.value };
       for (const s of this.slots) s.reconfigure([setBackendFolds.of(folds.value)]);
       if (!this.initialFolds && this.slots.size) {
         this.initialFolds = true;
@@ -1075,6 +1086,7 @@ export class DocModel {
     if (outline.status === "fulfilled") {
       useOutline.setState(this.perPath(outline.value));
       const lines = methodLines(outline.value);
+      this.methodLines = { counter, value: lines };
       for (const s of this.slots) s.reconfigure([setMethodLines.of(lines)]);
     }
   }

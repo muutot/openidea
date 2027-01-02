@@ -14,12 +14,13 @@ import {
   transientChange,
   registerEditorContribution,
 } from "@/editor/api";
-import type { DocId, OutlineItem } from "@/platform/ipc";
+import type { DocId, FoldRange, OutlineItem } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
 import { createMemoryBackend, type DocDirtyEvent, type MemoryBackend } from "../backend";
 import { _resetLanguages, findLanguageDescription } from "../cm/languages";
 import { backendFolds } from "../cm/folding";
+import { methodLinesField } from "../cm/prefs";
 import { heavyExtension } from "../cm/setup";
 import { cursorLineDown, cursorLineUp } from "../cm/verticalMotion";
 import {
@@ -307,6 +308,94 @@ describe("DocumentManager + slots", () => {
     } finally {
       manager.stop();
     }
+  });
+
+  describe("backend folds and method lines in a split slot", () => {
+    const text = "class A {\n  void a() {\n    run();\n  }\n}\n";
+    const oldFolds: FoldRange[] = [
+      { start_line: 0, end_line: 4, kind: "region" },
+      { start_line: 1, end_line: 3, kind: "region" },
+    ];
+    const newFolds: FoldRange[] = [{ start_line: 0, end_line: 4, kind: "region" }];
+    const method = (line: number): OutlineItem => {
+      const range = { start: { line, col: 2 }, end: { line: line + 2, col: 3 } };
+      return { name: "a", detail: null, kind: "method", range, selection_range: range, children: [] };
+    };
+
+    it("gives a split slot the backend folds and method lines already resolved", async () => {
+      const { backend, manager } = setup({ "/p/A.java": text });
+      vi.spyOn(backend, "folding").mockResolvedValue(oldFolds);
+      vi.spyOn(backend, "outline").mockResolvedValue([method(1)]);
+      try {
+        const model = await manager.acquire("/p/A.java");
+        const first = new EditorSlot(model, "t1", host);
+        await vi.waitFor(() => {
+          expect(first.state.field(backendFolds)).toHaveLength(oldFolds.length);
+          expect(first.state.field(methodLinesField)).toEqual([1]);
+        });
+        const split = new EditorSlot(model, "t2", host, { from: first });
+        expect(split.state.field(backendFolds)).toEqual(first.state.field(backendFolds));
+        expect(split.state.field(methodLinesField)).toEqual([1]);
+        expect(split.state.field(methodLinesField)).toEqual(first.state.field(methodLinesField));
+      } finally {
+        manager.stop();
+      }
+    });
+
+    it("withholds the folds from a split made while the refresh after an edit is pending", async () => {
+      vi.useFakeTimers();
+      const { backend, manager } = setup({ "/p/a.txt": text });
+      try {
+        vi.spyOn(backend, "folding").mockResolvedValue(oldFolds);
+        vi.spyOn(backend, "outline").mockResolvedValue([method(1)]);
+        const model = await manager.acquire("/p/a.txt");
+        const first = new EditorSlot(model, "t1", host);
+        await vi.advanceTimersByTimeAsync(1);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(first.state.field(backendFolds)).toHaveLength(oldFolds.length);
+
+        first.dispatchLocal({ changes: { from: 0, insert: " " }, userEvent: "input.type" });
+        const split = new EditorSlot(model, "t2", host, { from: first });
+        expect(split.state.field(backendFolds)).toEqual([]);
+        expect(split.state.field(methodLinesField)).toEqual([]);
+
+        await vi.advanceTimersByTimeAsync(500);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(split.state.field(backendFolds)).toEqual(first.state.field(backendFolds));
+        expect(split.state.field(backendFolds)).toHaveLength(oldFolds.length);
+        expect(split.state.field(methodLinesField)).toEqual([1]);
+      } finally {
+        manager.stop();
+        vi.useRealTimers();
+      }
+    });
+
+    it("clears the folds and method lines of the previous language before a split opens", async () => {
+      const { backend, manager } = setup({ "/p/A.java": text });
+      vi.spyOn(backend, "folding").mockResolvedValueOnce(oldFolds).mockResolvedValue(newFolds);
+      vi.spyOn(backend, "outline")
+        .mockResolvedValueOnce([method(1)])
+        .mockResolvedValue([method(2)]);
+      try {
+        const model = await manager.acquire("/p/A.java");
+        const first = new EditorSlot(model, "t1", host);
+        await vi.waitFor(() => {
+          expect(first.state.field(backendFolds)).toHaveLength(oldFolds.length);
+          expect(first.state.field(methodLinesField)).toEqual([1]);
+        });
+        model.setLanguage("python");
+        const split = new EditorSlot(model, "t2", host, { from: first });
+        expect(split.state.field(backendFolds)).toEqual([]);
+        expect(split.state.field(methodLinesField)).toEqual([]);
+        await vi.waitFor(() => {
+          expect(split.state.field(backendFolds)).toEqual(first.state.field(backendFolds));
+          expect(split.state.field(backendFolds)).toHaveLength(newFolds.length);
+          expect(split.state.field(methodLinesField)).toEqual([2]);
+        });
+      } finally {
+        manager.stop();
+      }
+    });
   });
 
   it("requests Kotlin declaration highlights while retaining its CodeMirror language", async () => {
