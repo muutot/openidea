@@ -196,7 +196,6 @@ function ifPlanAt(view: EditorView): Plan | null {
   const tree = pythonSyntax(state);
   const statement = ifAt(tree, head);
   if (!statement || !/^(?:Script|Body)$/.test(statement.parent?.name ?? "")) return null;
-  if (hasSyntaxError(statement)) return null;
   // A stray `else`/`elif` after the statement is an error sibling, not part of it.
   const next = statement.nextSibling;
   if (next?.type.isError && /^(?:else|elif)\b/.test(state.sliceDoc(next.from, next.to))) return null;
@@ -246,6 +245,8 @@ function ifPlanAt(view: EditorView): Plan | null {
   const tail = /^[ \t]*(#.*)?$/.exec(state.sliceDoc(elseStatement.to, elseEndLine.to));
   if (!tail) return null;
   const note = tail[1] ? `  ${tail[1]}` : "";
+
+  if (hasSyntaxError(statement)) return null;
 
   // Any comment inside the statement would have no place to go, apart from the trailing one.
   let blocked = false;

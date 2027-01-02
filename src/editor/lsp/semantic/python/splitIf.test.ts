@@ -84,6 +84,10 @@ describe("Split into 2 'if' statements", () => {
     );
   });
 
+  it("splits an if nested inside another if", () => {
+    expect(split("if a:\n    if b |and c:\n        x()\n")).toBe("if a:\n    if b:\n        if c:\n            x()\n");
+  });
+
   it("drops the parentheses around the whole condition and keeps those a line break needs", () => {
     expect(split("if (a and\n        b):\n    x()\n".replace("and", "a|nd"))).toBe("if a:\n    if b:\n        x()\n");
     expect(split("if(a |and b):\n    x()\n")).toBe("if a:\n    if b:\n        x()\n");
@@ -187,6 +191,11 @@ describe("Join two 'if' statements", () => {
     expect(labels("|if a:\n    if b:\n        x()\nelse:\n    y()\n")).toEqual([]);
     expect(labels("|if a:\n    if b:\n        x()\nelif c:\n    y()\n")).toEqual([]);
     expect(labels("|if a:\n    while b:\n        x()\n")).toEqual([]);
+  });
+
+  it("isn't offered when the inner if has a syntax error", () => {
+    expect(labels("|if a:\n    if b:\n        x(\n")).toEqual([]);
+    expect(labels("|if a:\n    if b +:\n        x()\n")).toEqual([]);
   });
 
   it("isn't offered when a comment between the ifs would be lost", () => {

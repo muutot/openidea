@@ -25,7 +25,7 @@ interface Branch {
 function branchesOf(statement: SyntaxNode): Branch[] {
   const branches: Branch[] = [];
   for (let node = statement.firstChild; node; node = node.nextSibling) {
-    if (node.name === "else") branches.at(-1)!.last = false;
+    if (node.name === "else" && branches.length) branches.at(-1)!.last = false;
     if (node.name !== "if" && node.name !== "elif") continue;
     if (branches.length) branches.at(-1)!.last = false;
     const condition = node.nextSibling;
@@ -131,7 +131,7 @@ interface Plan {
   changes: ChangeSpec;
 }
 
-function splitPlan(state: EditorState, tree: Tree, branch: Branch, head: number): Plan | null {
+function splitPlan(state: EditorState, tree: Tree, node: SyntaxNode, branch: Branch, head: number): Plan | null {
   const { keyword, condition, body } = branch;
   let content = condition;
   while (content.name === "ParenthesizedExpression") content = content.firstChild!.nextSibling!;
@@ -140,6 +140,7 @@ function splitPlan(state: EditorState, tree: Tree, branch: Branch, head: number)
   if (!operator || loose || hasComment(tree, condition.from, condition.to)) return null;
   const isAnd = operator.name === "and";
   if (isAnd && (!branch.last || operators.some((node) => node.name === "or"))) return null;
+  if (hasSyntaxError(node)) return null;
 
   const operand = (from: number, to: number) => {
     const text = state.sliceDoc(from, to);
@@ -179,7 +180,7 @@ function splitPlan(state: EditorState, tree: Tree, branch: Branch, head: number)
   };
 }
 
-function joinPlan(state: EditorState, tree: Tree, outer: Branch, head: number): Plan | null {
+function joinPlan(state: EditorState, tree: Tree, node: SyntaxNode, outer: Branch, head: number): Plan | null {
   const statements = statementsOf(outer.body);
   if (!outer.last || statements.length !== 1 || statements[0]!.name !== "IfStatement") return null;
   const inner = branchesOf(statements[0]!)[0];
@@ -187,6 +188,7 @@ function joinPlan(state: EditorState, tree: Tree, outer: Branch, head: number): 
   const headerEnd = Math.min(state.doc.lineAt(inner.body.from).to, statementsOf(inner.body)[0]?.from ?? Infinity);
   if (head < outer.keyword.from || head > headerEnd) return null;
   if (hasComment(tree, outer.keyword.from, inner.body.from)) return null;
+  if (hasSyntaxError(node)) return null;
 
   const operand = (node: SyntaxNode) => {
     const { operators, loose } = operatorsOf(node);
@@ -219,11 +221,15 @@ function plansAt(view: EditorView): Plan[] {
   if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly || !empty) return [];
   const tree = pythonSyntax(state);
   const plans = new Map<Plan["kind"], Plan>();
+  const visited = new Set<string>();
   for (const side of [1, -1] as const) {
     for (let node: SyntaxNode | null = tree.resolveInner(head, side); node; node = node.parent) {
-      if (node.name !== "IfStatement" || hasSyntaxError(node)) continue;
+      if (node.name !== "IfStatement") continue;
+      const key = `${node.from}:${node.to}`;
+      if (visited.has(key)) continue;
+      visited.add(key);
       for (const branch of branchesOf(node)) {
-        for (const plan of [splitPlan(state, tree, branch, head), joinPlan(state, tree, branch, head)])
+        for (const plan of [splitPlan(state, tree, node, branch, head), joinPlan(state, tree, node, branch, head)])
           if (plan && !plans.has(plan.kind)) plans.set(plan.kind, plan);
       }
     }

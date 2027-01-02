@@ -311,6 +311,16 @@ describe("Replace if statement with conditional expression", () => {
       expect(transformIf(code), code).toBeNull();
   });
 
+  it("is not offered when the if statement has a syntax error or no else", () => {
+    for (const code of [
+      "|if c:\n    x = a +\nelse:\n    x = b\n",
+      "|if c:\n    x = a\nelse:\n    x = b +\n",
+      "|if c +:\n    x = a\nelse:\n    x = b\n",
+      "|if c:\n    x = a\n",
+    ])
+      expect(transformIf(code), code).toBeNull();
+  });
+
   it("is not offered when a comment is anywhere else in the statement", () => {
     for (const code of [
       "|if c:  # why\n    x = a\nelse:\n    x = b\n",

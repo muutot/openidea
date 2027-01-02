@@ -329,7 +329,6 @@ export function hasSyntaxError(node: SyntaxNode): boolean {
 }
 
 function parseIf(state: EditorState, node: SyntaxNode): InvertibleIf | null {
-  if (hasSyntaxError(node)) return null;
   const children: SyntaxNode[] = [];
   for (let child = node.firstChild; child; child = child.nextSibling) children.push(child);
   const first = children[0];
@@ -522,7 +521,7 @@ function planAt(view: EditorView): InvertPlan | null {
   const node = ifAt(tree, selection.head);
   if (!node) return null;
   const info = parseIf(state, node);
-  if (!info || !caretAllowed(state, selection.head, info)) return null;
+  if (!info || !caretAllowed(state, selection.head, info) || hasSyntaxError(node)) return null;
   return planFor(state, info);
 }
 

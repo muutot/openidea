@@ -218,6 +218,12 @@ describe("Python Invert if statement intention", () => {
     expect(offered("x = |1\n")).toBe(false);
   });
 
+  it("is not offered when the if statement has a syntax error", () => {
+    expect(offered("|if a:\n    x = 1\nelse:\n    y =\n")).toBe(false);
+    expect(offered("|if a:\n    x = (\n")).toBe(false);
+    expect(invert("|if a:\n    x = 1\nelse:\n    y = 2\n").text).toBe("if not a:\n    y = 2\nelse:\n    x = 1\n");
+  });
+
   it("is not offered with a selection, in read-only files or outside Python", () => {
     const selected = mount("|if a:\n    x = 1\n");
     selected.dispatch({ selection: { anchor: 0, head: 2 } });
