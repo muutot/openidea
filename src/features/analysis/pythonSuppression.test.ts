@@ -1,7 +1,9 @@
+import { languages } from "@codemirror/language-data";
 import { EditorState, StateEffect, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { expect, it } from "vitest";
 import type { Diagnostic, PythonFacts, Range } from "@/platform/ipc";
+import { completedSyntaxState } from "@/test/syntax";
 import { isSuppressed, suppressChange, suppressControls, suppressTargets } from "./pythonSuppression";
 
 const range = (sl: number, sc: number, el: number, ec: number): Range => ({
@@ -116,5 +118,146 @@ it("keeps a read-only document unchanged", () => {
   expect(suppressControls(view, "builtin:python-override", latest)).toEqual([]);
   row!.run();
   expect(view.state.doc).toBe(doc);
+  view.destroy();
+});
+
+const python = (await languages.find((mode) => mode.name === "Python")!.load()).language;
+
+const EMPTY_FACTS: PythonFacts = { classes: [], suppressions: [], shadowings: [] };
+
+const pythonView = (doc: string, anchor: number) =>
+  new EditorView({
+    state: completedSyntaxState(EditorState.create({ doc, extensions: [python], selection: { anchor } })),
+  });
+
+const syntaxRows = (view: EditorView, inspectionId = "builtin:python-division-by-zero") =>
+  suppressControls(view, inspectionId, { facts: EMPTY_FACTS, doc: view.state.doc });
+
+/** Runs the row with `label` in a fresh view and returns the resulting document. */
+const runRow = (doc: string, anchor: number, label: string, inspectionId = "builtin:python-division-by-zero") => {
+  const view = pythonView(doc, anchor);
+  const row = syntaxRows(view, inspectionId).find((r) => r.label === label);
+  expect(row).toBeDefined();
+  row!.run();
+  const result = view.state.doc.toString();
+  view.destroy();
+  return result;
+};
+
+it("suppresses a finding inside a top-level function from the syntax tree", () => {
+  const doc = ["def f():", "    return 1 / 0"].join("\n");
+  const anchor = doc.indexOf("/");
+  const view = pythonView(doc, anchor);
+  expect(syntaxRows(view).map((r) => r.label)).toEqual(["Suppress for statement", "Suppress for function"]);
+  view.destroy();
+  expect(runRow(doc, anchor, "Suppress for statement")).toBe(
+    "def f():\n    # noinspection PyDivisionByZero\n    return 1 / 0",
+  );
+  expect(runRow(doc, anchor, "Suppress for function")).toBe(
+    "# noinspection PyDivisionByZero\ndef f():\n    return 1 / 0",
+  );
+});
+
+it("adds a class row for a finding inside a method", () => {
+  const doc = ["class Shape:", "    def area(self):", "        return 1 / 0"].join("\n");
+  const anchor = doc.indexOf("/");
+  const view = pythonView(doc, anchor);
+  expect(syntaxRows(view).map((r) => r.label)).toEqual([
+    "Suppress for statement",
+    "Suppress for function",
+    "Suppress for class",
+  ]);
+  view.destroy();
+  expect(runRow(doc, anchor, "Suppress for statement")).toBe(
+    "class Shape:\n    def area(self):\n        # noinspection PyDivisionByZero\n        return 1 / 0",
+  );
+  expect(runRow(doc, anchor, "Suppress for function")).toBe(
+    "class Shape:\n    # noinspection PyDivisionByZero\n    def area(self):\n        return 1 / 0",
+  );
+  expect(runRow(doc, anchor, "Suppress for class")).toBe(
+    "# noinspection PyDivisionByZero\nclass Shape:\n    def area(self):\n        return 1 / 0",
+  );
+});
+
+it("suppresses a default argument at the definition line", () => {
+  const doc = "def f(x=[]):\n    pass";
+  const anchor = doc.indexOf("[]") + 1;
+  const view = pythonView(doc, anchor);
+  expect(syntaxRows(view).map((r) => r.label)).toEqual(["Suppress for statement", "Suppress for function"]);
+  view.destroy();
+  expect(runRow(doc, anchor, "Suppress for statement")).toBe("# noinspection PyDivisionByZero\ndef f(x=[]):\n    pass");
+  expect(runRow(doc, anchor, "Suppress for function")).toBe("# noinspection PyDivisionByZero\ndef f(x=[]):\n    pass");
+});
+
+it("points a decorated method's rows at its first decorator and its class", () => {
+  const doc = ["class Shape:", "    @override", "    def area(self):", "        return 1 / 0"].join("\n");
+  const decorator = doc.indexOf("override") + 1;
+  const defLine = doc.indexOf("area") + 1;
+  for (const anchor of [decorator, defLine]) {
+    const view = pythonView(doc, anchor);
+    expect(syntaxRows(view).map((r) => r.label)).toEqual([
+      "Suppress for statement",
+      "Suppress for function",
+      "Suppress for class",
+    ]);
+    view.destroy();
+    expect(runRow(doc, anchor, "Suppress for statement")).toBe(
+      "class Shape:\n    # noinspection PyDivisionByZero\n    @override\n    def area(self):\n        return 1 / 0",
+    );
+    expect(runRow(doc, anchor, "Suppress for function")).toBe(
+      "class Shape:\n    # noinspection PyDivisionByZero\n    @override\n    def area(self):\n        return 1 / 0",
+    );
+    expect(runRow(doc, anchor, "Suppress for class")).toBe(
+      "# noinspection PyDivisionByZero\nclass Shape:\n    @override\n    def area(self):\n        return 1 / 0",
+    );
+  }
+});
+
+it("suppresses a top-level module statement", () => {
+  const doc = "x = 1 / 0\ny = 2";
+  const anchor = doc.indexOf("/");
+  const view = pythonView(doc, anchor);
+  expect(syntaxRows(view).map((r) => r.label)).toEqual(["Suppress for statement"]);
+  view.destroy();
+  expect(runRow(doc, anchor, "Suppress for statement")).toBe("# noinspection PyDivisionByZero\nx = 1 / 0\ny = 2");
+});
+
+it("keeps the statement row off a second semicolon-separated statement", () => {
+  const doc = "def f():\n    a = 1; b = 1 / 0";
+  const anchor = doc.indexOf("/");
+  const view = pythonView(doc, anchor);
+  expect(syntaxRows(view).map((r) => r.label)).toEqual(["Suppress for function"]);
+  view.destroy();
+  expect(runRow(doc, anchor, "Suppress for function")).toBe(
+    "# noinspection PyDivisionByZero\ndef f():\n    a = 1; b = 1 / 0",
+  );
+});
+
+it("offers no syntax-tree Suppress rows once the text has changed", () => {
+  const doc = "def f():\n    return 1 / 0";
+  const anchor = doc.indexOf("/");
+  const view = pythonView(doc, anchor);
+  const latest = { facts: EMPTY_FACTS, doc: view.state.doc };
+  const rows = suppressControls(view, "builtin:python-division-by-zero", latest);
+  expect(rows.map((r) => r.label)).toEqual(["Suppress for statement", "Suppress for function"]);
+  view.dispatch({ changes: { from: 0, insert: "import os\n" } });
+  expect(suppressControls(view, "builtin:python-division-by-zero", latest)).toEqual([]);
+  // A row picked from a menu opened before the edit does nothing.
+  rows[0]!.run();
+  expect(view.state.doc.line(1).text).toBe("import os");
+  view.destroy();
+});
+
+it("keeps a read-only syntax-tree document unchanged", () => {
+  const doc = "def f():\n    return 1 / 0";
+  const anchor = doc.indexOf("/");
+  const view = pythonView(doc, anchor);
+  const latest = { facts: EMPTY_FACTS, doc: view.state.doc };
+  const [row] = suppressControls(view, "builtin:python-division-by-zero", latest);
+  expect(row).toBeDefined();
+  view.dispatch({ effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)) });
+  expect(suppressControls(view, "builtin:python-division-by-zero", latest)).toEqual([]);
+  row!.run();
+  expect(view.state.doc.toString()).toBe(doc);
   view.destroy();
 });

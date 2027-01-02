@@ -4,8 +4,10 @@
  * dropped, and ⌥↵ offers Suppress for statement / function / class to write the comment.
  * Ruff and basedpyright have suppress fixes of their own (`# noqa`, `# pyright: ignore`).
  */
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import type { SyntaxNode } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
 import { suppressIdOf } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts, PythonSuppression, Range } from "@/platform/ipc";
@@ -47,6 +49,61 @@ export function suppressTargets(facts: PythonFacts, pos: Pos): { target: Suppres
         { target: "class", line: cls.definitionLine },
       ]
     : [];
+}
+
+/** Children of Script/Body that are punctuation or comments, never statements. */
+const BODY_TOKENS = new Set([":", "newline", "indent", "dedent", ";", "Comment"]);
+
+/** The statement `node` is or belongs to: a direct Script/Body entry or a part of a StatementGroup there. */
+function statementOf(node: SyntaxNode): SyntaxNode | null {
+  if (BODY_TOKENS.has(node.name)) return null;
+  const parent = node.parent;
+  if (!parent) return null;
+  if (parent.name === "Script" || parent.name === "Body") return node;
+  if (parent.name !== "StatementGroup") return null;
+  const grand = parent.parent;
+  return grand && (grand.name === "Script" || grand.name === "Body") ? node : null;
+}
+
+/** `node` with its DecoratedStatement wrapper, whose start line is the first decorator's. */
+function definitionNode(node: SyntaxNode): SyntaxNode {
+  return node.parent?.name === "DecoratedStatement" ? node.parent : node;
+}
+
+/** Suppress targets for `head` from the Python syntax tree, for findings the parser facts do not place. */
+function syntaxSuppressTargets(view: EditorView, head: number): { target: SuppressTarget; line: number }[] {
+  const tree = ensureSyntaxTree(view.state, head, 50) ?? syntaxTree(view.state);
+  if (head > tree.length) return [];
+  let best: { statement: SyntaxNode; fn: SyntaxNode | null; cls: SyntaxNode | null } | null = null;
+  for (const side of [-1, 1] as const) {
+    let statement: SyntaxNode | null = null;
+    let fn: SyntaxNode | null = null;
+    let cls: SyntaxNode | null = null;
+    for (let node: SyntaxNode | null = tree.resolveInner(head, side); node; node = node.parent) {
+      if (!statement) statement = statementOf(node);
+      if (!fn && node.name === "FunctionDefinition") fn = node;
+      if (!cls && node.name === "ClassDefinition") cls = node;
+    }
+    // A caret can sit on either edge of the problem's range: keep the innermost statement found.
+    if (statement && (!best || statement.to - statement.from < best.statement.to - best.statement.from))
+      best = { statement, fn, cls };
+  }
+  if (!best) return [];
+  const doc = view.state.doc;
+  const lineOf = (node: SyntaxNode) => doc.lineAt(node.from).number - 1;
+  const rows: { target: SuppressTarget; line: number }[] = [];
+  // A second statement on a `a = 1; b = 2` line starts mid-line: a comment above the line names the first one.
+  const start = doc.lineAt(best.statement.from);
+  if (!doc.sliceString(start.from, best.statement.from).trim())
+    rows.push({ target: "statement", line: start.number - 1 });
+  const { statement, fn, cls } = best;
+  if (fn) rows.push({ target: "function", line: lineOf(definitionNode(fn)) });
+  else if (statement.name === "DecoratedStatement" && statement.getChild("FunctionDefinition"))
+    rows.push({ target: "function", line: lineOf(statement) });
+  if (cls) rows.push({ target: "class", line: lineOf(definitionNode(cls)) });
+  else if (statement.name === "DecoratedStatement" && statement.getChild("ClassDefinition"))
+    rows.push({ target: "class", line: lineOf(statement) });
+  return rows;
 }
 
 const NOINSPECTION = /^\s*#\s*noinspection\s+(.*?)\s*$/;
@@ -96,7 +153,9 @@ export function suppressControls(
   const { facts, doc } = latest;
   const head = view.state.selection.main.head;
   const line = view.state.doc.lineAt(head);
-  return suppressTargets(facts, { line: line.number - 1, col: head - line.from }).map(({ target, line }) => ({
+  const found = suppressTargets(facts, { line: line.number - 1, col: head - line.from });
+  const targets = found.length ? found : syntaxSuppressTargets(view, head);
+  return targets.map(({ target, line }) => ({
     id: `inspection.suppress.${target}`,
     label: LABELS[target],
     run: () => {
