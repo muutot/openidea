@@ -48,6 +48,7 @@ struct PendingBatch {
     uri: lsp::Uri,
     doc_text: Arc<DocText>,
     enc: Encoding,
+    parsed: PydanticModule,
     /// `(diagnostic_index, parsed_missing_args, call_target)`
     entries: Vec<(usize, MissingArgs, PythonCallTarget)>,
 }
@@ -157,29 +158,28 @@ fn collect_sync_and_pending(
         return None;
     }
 
-    let targets = python_call_targets(doc_text.as_str(), &byte_ranges);
-    let mut same_file_module: Option<PydanticModule> = None;
+    let (targets, same_file_module) = python_call_targets(doc_text.as_str(), &byte_ranges);
     let mut same_file_cache: HashMap<String, SameFileResolution> = HashMap::new();
     let mut pending = Vec::new();
 
     for ((idx, missing), target) in candidate_indices.into_iter().zip(parsed_args).zip(targets) {
         let Some(target) = target else { continue };
-        if target.scope_byte == 0 && target.expr == target.name {
-            let module = same_file_module.get_or_insert_with(|| parse_pydantic_module(doc_text.as_str()));
-            if module.top_level_class(&target.name).is_some() {
-                let res = same_file_cache
-                    .entry(target.name.clone())
-                    .or_insert_with(|| resolve_same_file(module, &target.name));
-                match res {
-                    SameFileResolution::Pydantic(defaults) => {
-                        if let Some(action) = filter_action(&missing, defaults) {
-                            resolved.insert(idx, action);
-                        }
-                        continue;
+        if target.scope_byte == 0
+            && target.expr == target.name
+            && same_file_module.top_level_class(&target.name).is_some()
+        {
+            let res = same_file_cache
+                .entry(target.name.clone())
+                .or_insert_with(|| resolve_same_file(&same_file_module, &target.name));
+            match res {
+                SameFileResolution::Pydantic(defaults) => {
+                    if let Some(action) = filter_action(&missing, defaults) {
+                        resolved.insert(idx, action);
                     }
-                    SameFileResolution::NotPydantic => continue,
-                    SameFileResolution::NeedsExternalBase => {}
+                    continue;
                 }
+                SameFileResolution::NotPydantic => continue,
+                SameFileResolution::NeedsExternalBase => {}
             }
         }
         if can_goto_definition {
@@ -192,6 +192,7 @@ fn collect_sync_and_pending(
         uri: uri.clone(),
         doc_text,
         enc,
+        parsed: same_file_module,
         entries: pending,
     })
 }
@@ -205,7 +206,7 @@ async fn resolve_pending_async(
 ) {
     let deadline = Instant::now() + BATCH_TIMEOUT;
     let mut resolver = CrossFileResolver::new(mgr, server, run, batch.enc, deadline);
-    resolver.seed_module(batch.path.clone(), batch.doc_text.as_str().to_owned());
+    resolver.seed_module(batch.path.clone(), batch.doc_text.as_str().to_owned(), batch.parsed.clone());
 
     // Deduplicate lookups across multiple calls to the same model in one file (e.g. 50 calls to `ToolResult`).
     let mut callee_cache: HashMap<(usize, String), Option<HashSet<String>>> = HashMap::new();
@@ -257,8 +258,7 @@ impl<'a> CrossFileResolver<'a> {
         Self { mgr, server, run, enc, deadline, modules: HashMap::new(), class_cache: HashMap::new() }
     }
 
-    fn seed_module(&mut self, path: PathBuf, text: String) {
-        let parsed = parse_pydantic_module(&text);
+    fn seed_module(&mut self, path: PathBuf, text: String, parsed: PydanticModule) {
         self.modules.insert(path, Some(LoadedModule { text, parsed }));
     }
 
@@ -927,5 +927,30 @@ def run():
         let pending = begin_sanitize("basedpyright", &path, &uri, Some(doc), Encoding::Utf16, false, &mut diags);
         assert!(pending.is_none());
         assert_eq!(diags.len(), 2);
+    }
+
+    #[test]
+    fn pending_cross_file_work_carries_the_same_file_module() {
+        let src = r#"from typing import Optional
+from pydantic import BaseModel, Field
+
+def run():
+    class LocalModel(BaseModel):
+        output: Optional[str] = Field(None)
+    return LocalModel()
+"#;
+        let doc = Arc::new(DocText::new(src));
+        let path = PathBuf::from("/tmp/test_local_pending.py");
+        let uri = path_to_uri(&path);
+        let mut diags =
+            vec![call_diag(&doc, "LocalModel()", r#"Argument missing for parameter "output""#, Encoding::Utf16)];
+
+        let pending = begin_sanitize("basedpyright", &path, &uri, Some(doc), Encoding::Utf16, true, &mut diags);
+        let work = pending.expect("a locally scoped class call needs a definition lookup");
+        assert!(work.resolved.is_empty());
+        let module = &work.batch.parsed;
+        let cls = module.class_by_name("LocalModel").expect("seeded module keeps the local class facts");
+        let output = cls.fields.iter().find(|f| f.param_names.iter().any(|p| p == "output")).unwrap();
+        assert!(output.has_positional_field_default);
     }
 }

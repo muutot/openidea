@@ -107,16 +107,25 @@ impl PydanticModule {
     }
 }
 
-/// Parses `text` once and resolves the callee identifier for each `(start_byte, end_byte)`
-/// diagnostic span. Entries that do not correspond to a recognized call expression return `None`.
-pub fn python_call_targets(text: &str, ranges: &[(usize, usize)]) -> Vec<Option<PythonCallTarget>> {
+/// Parses `text` once, resolves the callee identifier for each `(start_byte, end_byte)`
+/// diagnostic span, and extracts the module's Pydantic class facts from the same tree.
+/// Entries that do not correspond to a recognized call expression return `None`.
+pub fn python_call_targets(text: &str, ranges: &[(usize, usize)]) -> (Vec<Option<PythonCallTarget>>, PydanticModule) {
     if ranges.is_empty() || text.len() > MAX_PARSE_BYTES {
-        return vec![None; ranges.len()];
+        return (vec![None; ranges.len()], PydanticModule::default());
     }
     let Some(tree) = parse(python_language(), text, None) else {
-        return vec![None; ranges.len()];
+        return (vec![None; ranges.len()], PydanticModule::default());
     };
-    ranges.iter().map(|&(start, end)| call_target_at(&tree, text, start, end)).collect()
+    let targets = ranges.iter().map(|&(start, end)| call_target_at(&tree, text, start, end)).collect();
+    (targets, pydantic_module_of(&tree, text))
+}
+
+fn pydantic_module_of(tree: &Tree, text: &str) -> PydanticModule {
+    let imports = PydanticImports::collect(tree.root_node(), text);
+    let mut classes = Vec::new();
+    collect_classes(tree.root_node(), text, &imports, &mut classes);
+    PydanticModule { classes }
 }
 
 /// Parses `text` once and extracts all class definitions with their Pydantic base and `Field(...)`
@@ -128,10 +137,7 @@ pub fn parse_pydantic_module(text: &str) -> PydanticModule {
     let Some(tree) = parse(python_language(), text, None) else {
         return PydanticModule::default();
     };
-    let imports = PydanticImports::collect(tree.root_node(), text);
-    let mut classes = Vec::new();
-    collect_classes(tree.root_node(), text, &imports, &mut classes);
-    PydanticModule { classes }
+    pydantic_module_of(&tree, text)
 }
 
 // ------------------------------------------------------------------ call target extraction
@@ -810,7 +816,7 @@ def run():
         let r1 = find(r#"ToolResult(success=False, error="bad")"#);
         let r2 = find("mod.ToolResult(\n        success=False,\n        error=\"bad\",\n    )");
         let r3 = find("Box[int](value=1)");
-        let targets = python_call_targets(src, &[r1, r2, r3]);
+        let (targets, _) = python_call_targets(src, &[r1, r2, r3]);
 
         let t1 = targets[0].as_ref().unwrap();
         assert_eq!(t1.name, "ToolResult");
@@ -844,9 +850,45 @@ def f2():
 "#;
         let first = src.find("Model()").unwrap();
         let second = src.rfind("Model()").unwrap();
-        let targets = python_call_targets(src, &[(first, first + 7), (second, second + 7)]);
+        let (targets, _) = python_call_targets(src, &[(first, first + 7), (second, second + 7)]);
         assert_eq!(targets[0].as_ref().unwrap().scope_byte, 0);
         assert_ne!(targets[1].as_ref().unwrap().scope_byte, 0);
+    }
+
+    #[test]
+    fn call_targets_include_module_facts_extracted_from_the_same_parse() {
+        let src = r#"from typing import Optional
+from pydantic import BaseModel, Field
+
+def run():
+    class Local(BaseModel):
+        x: Optional[str] = Field(None)
+    return Local()
+
+class Top(BaseModel):
+    y: Optional[str] = Field(None)
+
+top = Top()
+"#;
+        let local_call = src.find("Local()").unwrap();
+        let top_call = src.find("Top()").unwrap();
+        let (targets, module) = python_call_targets(src, &[(local_call, local_call + 7)]);
+        let target = targets[0].as_ref().unwrap();
+        assert_eq!(target.name, "Local");
+        assert_ne!(target.scope_byte, 0);
+        assert!(module.top_level_class("Local").is_none());
+        let local = module.class_by_name("Local").unwrap();
+        assert_eq!(local.bases.len(), 1);
+        assert!(local.bases[0].is_pydantic_base);
+        assert!(local.fields.iter().all(|f| f.has_positional_field_default));
+        let top = module.top_level_class("Top").unwrap();
+        assert!(top.fields.iter().all(|f| f.has_positional_field_default));
+
+        let (targets, module) = python_call_targets(src, &[(top_call, top_call + 5)]);
+        let target = targets[0].as_ref().unwrap();
+        assert_eq!(target.name, "Top");
+        assert_eq!(target.scope_byte, 0);
+        assert!(module.top_level_class("Top").is_some());
     }
 
     #[test]
