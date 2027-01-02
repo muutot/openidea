@@ -354,6 +354,144 @@ it("clears subclass caches when an unsaved edit changes imports", async () => {
   expect(readFiles).toHaveBeenCalledTimes(2);
 });
 
+it("does not rescan the new text when an edit with a ChangeSet leaves every from-import alone", async () => {
+  const first = cls("/p/first.py", "Base");
+  const child = cls("/p/child.py", "Child", ["Base"]);
+  disk = [first, child];
+  const beforeLines = ["from first import (", "    Base,", ")", "class Child(Base):", "    pass"];
+  readFiles.mockResolvedValue(new Map([[child.path, beforeLines]]));
+  const project = await projectPythonIndex();
+  const { index, subclasses } = project;
+
+  expect((await subclasses()).get(declarationKey(first))).toEqual([child]);
+  expect((await index.subclassesIn(first.path)).get(declarationKey(first))).toEqual([child]);
+  expect(readFiles).toHaveBeenCalledTimes(1);
+
+  const before = Text.of(beforeLines);
+  const changes = ChangeSet.of({ from: before.length, insert: "  # note" }, before.length);
+  const after = changes.apply(before);
+  expect(after.toString()).toBe(`${beforeLines.join("\n")}  # note`);
+  const scans = vi.spyOn(Text.prototype, "iterLines");
+  try {
+    invalidatePythonImports(child.path, before, after, changes);
+    expect(scans.mock.contexts).toEqual([before]);
+  } finally {
+    scans.mockRestore();
+  }
+  expect(await projectPythonIndex()).toBe(project);
+  expect((await index.subclassesIn(first.path)).get(declarationKey(first))).toEqual([child]);
+  expect((await subclasses()).get(declarationKey(first))).toEqual([child]);
+  expect(readFiles).toHaveBeenCalledTimes(1);
+});
+
+it("rescans when an edit with a ChangeSet touches a parenthesised import continuation line", async () => {
+  const first = cls("/p/first.py", "Base");
+  const other = cls("/p/other.py", "Base");
+  const child = cls("/p/child.py", "Child", ["Base"]);
+  disk = [first, other, child];
+  const beforeLines = ["from first import (", "    Base,", ")", "class Child(Base):"];
+  const afterLines = ["from first import (", "    Gone,", ")", "class Child(Base):"];
+  readFiles.mockResolvedValue(new Map([[child.path, beforeLines]]));
+  const project = await projectPythonIndex();
+  const { index, subclasses } = project;
+
+  expect((await subclasses()).get(declarationKey(first))).toEqual([child]);
+  expect((await index.subclassesIn(first.path)).get(declarationKey(first))).toEqual([child]);
+  expect(readFiles).toHaveBeenCalledTimes(1);
+
+  const before = Text.of(beforeLines);
+  const changes = ChangeSet.of({ from: 24, to: 28, insert: "Gone" }, before.length);
+  const after = changes.apply(before);
+  expect(after.toString()).toBe(afterLines.join("\n"));
+  readFiles.mockResolvedValue(new Map([[child.path, afterLines]]));
+  const scans = vi.spyOn(Text.prototype, "iterLines");
+  try {
+    invalidatePythonImports(child.path, before, after, changes);
+    expect(scans.mock.contexts).toEqual([before, after]);
+  } finally {
+    scans.mockRestore();
+  }
+  expect(await projectPythonIndex()).toBe(project);
+  expect((await index.subclassesIn(first.path)).size).toBe(0);
+  expect((await subclasses()).has(declarationKey(first))).toBe(false);
+  expect(readFiles).toHaveBeenCalledTimes(2);
+});
+
+it("rescans when a pure deletion joins lines into a from-import", async () => {
+  const first = cls("/p/first.py", "Base");
+  const second = cls("/p/second.py", "Base");
+  const child = cls("/p/child.py", "Child", ["Base"]);
+  disk = [first, second, child];
+  const beforeLines = ["from", " second import Base", "class Child(Base):"];
+  const afterLines = ["from second import Base", "class Child(Base):"];
+  readFiles.mockResolvedValue(new Map([[child.path, beforeLines]]));
+  const project = await projectPythonIndex();
+  const { index, subclasses } = project;
+
+  expect((await subclasses()).size).toBe(0);
+  expect((await index.subclassesIn(second.path)).size).toBe(0);
+
+  const before = Text.of(beforeLines);
+  const changes = ChangeSet.of({ from: 4, to: 5 }, before.length);
+  const after = changes.apply(before);
+  expect(after.toString()).toBe(afterLines.join("\n"));
+  readFiles.mockResolvedValue(new Map([[child.path, afterLines]]));
+  const scans = vi.spyOn(Text.prototype, "iterLines");
+  try {
+    invalidatePythonImports(child.path, before, after, changes);
+    expect(scans.mock.contexts).toEqual([before, after]);
+  } finally {
+    scans.mockRestore();
+  }
+  expect(await projectPythonIndex()).toBe(project);
+  expect((await index.subclassesIn(second.path)).get(declarationKey(second))).toEqual([child]);
+  expect((await subclasses()).get(declarationKey(second))).toEqual([child]);
+  expect(readFiles).toHaveBeenCalledTimes(2);
+});
+
+it("keeps remapped spans after a skipped edit so a later import edit still clears caches", async () => {
+  const first = cls("/p/first.py", "Base");
+  const other = cls("/p/other.py", "Base");
+  const child = cls("/p/child.py", "Child", ["Base"]);
+  disk = [first, other, child];
+  const beforeLines = ["import os", "from first import (", "    Base,", ")", "class Child(Base):"];
+  const middleLines = ["import os", "x = 1", "y = 2", "from first import (", "    Base,", ")", "class Child(Base):"];
+  const afterLines = ["import os", "x = 1", "y = 2", "from first import (", "    Other,", ")", "class Child(Base):"];
+  readFiles.mockResolvedValue(new Map([[child.path, beforeLines]]));
+  const project = await projectPythonIndex();
+  const { index, subclasses } = project;
+
+  expect((await subclasses()).get(declarationKey(first))).toEqual([child]);
+  expect((await index.subclassesIn(first.path)).get(declarationKey(first))).toEqual([child]);
+  expect(readFiles).toHaveBeenCalledTimes(1);
+
+  const before = Text.of(beforeLines);
+  const shift = ChangeSet.of({ from: 9, insert: "\nx = 1\ny = 2" }, before.length);
+  const middle = shift.apply(before);
+  expect(middle.toString()).toBe(middleLines.join("\n"));
+  const scans = vi.spyOn(Text.prototype, "iterLines");
+  try {
+    invalidatePythonImports(child.path, before, middle, shift);
+    expect(scans.mock.contexts).toEqual([before]);
+  } finally {
+    scans.mockRestore();
+  }
+  expect(await projectPythonIndex()).toBe(project);
+  expect((await index.subclassesIn(first.path)).get(declarationKey(first))).toEqual([child]);
+  expect((await subclasses()).get(declarationKey(first))).toEqual([child]);
+  expect(readFiles).toHaveBeenCalledTimes(1);
+
+  const changes = ChangeSet.of({ from: 46, to: 50, insert: "Other" }, middle.length);
+  const after = changes.apply(middle);
+  expect(after.toString()).toBe(afterLines.join("\n"));
+  readFiles.mockResolvedValue(new Map([[child.path, afterLines]]));
+  invalidatePythonImports(child.path, middle, after, changes);
+  expect(await projectPythonIndex()).toBe(project);
+  expect((await index.subclassesIn(first.path)).size).toBe(0);
+  expect((await subclasses()).has(declarationKey(first))).toBe(false);
+  expect(readFiles).toHaveBeenCalledTimes(2);
+});
+
 it("resolves an import from an indexed package outside the module search roots", async () => {
   const source = "/workspace/repo/package/child.py";
   const base = cls("/workspace/repo/package/model.py", "Base");

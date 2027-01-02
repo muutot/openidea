@@ -7,7 +7,7 @@
  * dependency project's classes would be invisible anyway. The IDE index knows every
  * `class X(Base)` of every content root, which is the whole answer this needs.
  */
-import type { Text } from "@codemirror/state";
+import type { ChangeSet, Text } from "@codemirror/state";
 import { commands, type ClassInheritance, type Location, type OutlineItem } from "@/platform/ipc";
 import { lspRequest } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
@@ -182,17 +182,20 @@ export interface ImportBinding {
   name: string;
 }
 
-/**
- * The local name -> declaration bindings of a file's `from` imports:
- * `from a.b import X as Y` binds `Y` to (`a.b`, `X`). Plain `import a.b` statements are
- * skipped: a base written through them keeps its qualifier, which the graph does not store.
- */
-export function importBindings(lines: readonly string[]): Map<string, ImportBinding> {
-  const out = new Map<string, ImportBinding>();
+interface ImportScan {
+  bindings: Map<string, ImportBinding>;
+  /** 0-based inclusive line spans of the `from ... import` statements the scan read. */
+  spans: readonly { from: number; to: number }[];
+}
+
+function scanImportBindings(lines: readonly string[]): ImportScan {
+  const bindings = new Map<string, ImportBinding>();
+  const spans: { from: number; to: number }[] = [];
   for (let i = 0; i < lines.length; i++) {
     const line = (lines[i] ?? "").replace(/#.*$/, "");
     const from = /^\s*from\s+(\.*[\w.]*)\s+import\s+(.*)$/.exec(line);
     if (!from) continue;
+    const start = i;
     let body = from[2]!.trim();
     if (body.startsWith("(")) {
       // The names may span lines inside the parentheses.
@@ -200,25 +203,35 @@ export function importBindings(lines: readonly string[]): Map<string, ImportBind
       while (!text.includes(")") && i + 1 < lines.length) text += ` ${(lines[++i] ?? "").replace(/#.*$/, "")}`;
       body = text.slice(0, text.indexOf(")") < 0 ? undefined : text.indexOf(")"));
     }
+    spans.push({ from: start, to: i });
     for (const part of body.split(",")) {
       const [name, alias] = part.trim().split(/\s+as\s+/);
       const declared = (name ?? "").trim();
       if (!declared || declared === "*" || !/^\w+$/.test(declared)) continue;
       const local = (alias ?? declared).trim();
       if (!/^\w+$/.test(local)) continue;
-      out.set(local, { module: from[1]!, name: declared });
+      bindings.set(local, { module: from[1]!, name: declared });
     }
   }
-  return out;
+  return { bindings, spans };
+}
+
+/**
+ * The local name -> declaration bindings of a file's `from` imports:
+ * `from a.b import X as Y` binds `Y` to (`a.b`, `X`). Plain `import a.b` statements are
+ * skipped: a base written through them keeps its qualifier, which the graph does not store.
+ */
+export function importBindings(lines: readonly string[]): Map<string, ImportBinding> {
+  return scanImportBindings(lines).bindings;
 }
 
 /** By document text: each keystroke compares with the text the one before it left. */
-const textBindings = new WeakMap<Text, Map<string, ImportBinding>>();
+const textBindings = new WeakMap<Text, ImportScan>();
 
-function textImportBindings(text: Text): Map<string, ImportBinding> {
-  let bindings = textBindings.get(text);
-  if (!bindings) textBindings.set(text, (bindings = importBindings([...text.iterLines()])));
-  return bindings;
+function textImportBindings(text: Text): ImportScan {
+  let scan = textBindings.get(text);
+  if (!scan) textBindings.set(text, (scan = scanImportBindings([...text.iterLines()])));
+  return scan;
 }
 
 function sameImportBindings(before: Map<string, ImportBinding>, after: Map<string, ImportBinding>): boolean {
@@ -489,11 +502,55 @@ export function projectPythonIndex(): Promise<PythonIndex> {
   return indexCache.pending;
 }
 
+/** True when `changes` could alter the result of the `from` import scan recorded in `prev`. */
+function importsAffected(before: Text, after: Text, prev: ImportScan, changes: ChangeSet): boolean {
+  let touched = false;
+  changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+    if (touched) return;
+    // Old side, inclusive: any changed old line inside a recorded statement span (including a
+    // parenthesised name list or the line holding its `)`), or across a deleted newline next to it.
+    const firstOld = before.lineAt(fromA).number - 1;
+    const lastOld = before.lineAt(toA).number - 1;
+    if (prev.spans.some((s) => s.from <= lastOld && s.to >= firstOld)) {
+      touched = true;
+      return;
+    }
+    // New side, inclusive and also for an empty new range (a pure deletion joining lines): a
+    // changed or joined line that now reads as the start of a `from` import (superset of the parser regex).
+    const firstNew = after.lineAt(fromB).number - 1;
+    const lastNew = after.lineAt(toB).number - 1;
+    for (let n = firstNew; n <= lastNew; n++) {
+      if (/^\s*from\s/.test(after.line(n + 1).text)) {
+        touched = true;
+        return;
+      }
+    }
+  });
+  return touched;
+}
+
+/** Moves recorded statement spans to the text the changes produced (called only when no span was touched). */
+function remapSpans(before: Text, after: Text, spans: ImportScan["spans"], changes: ChangeSet): ImportScan["spans"] {
+  return spans.map((s) => ({
+    from: after.lineAt(changes.mapPos(before.line(s.from + 1).from, 1)).number - 1,
+    to: after.lineAt(changes.mapPos(before.line(s.to + 1).to, -1)).number - 1,
+  }));
+}
+
 /** An open buffer's imports can change before the saved declarations refresh the index. */
-export function invalidatePythonImports(path: string, before?: Text, after?: Text) {
+export function invalidatePythonImports(path: string, before?: Text, after?: Text, changes?: ChangeSet) {
   if (!indexCache) return;
   // The index keeps nothing else of a file's text, so other edits leave the subclass maps alone.
-  if (before && after && sameImportBindings(textImportBindings(before), textImportBindings(after))) return;
+  if (before && after) {
+    const prev = textImportBindings(before);
+    if (changes && !importsAffected(before, after, prev, changes)) {
+      // No changed line touches a `from` statement and none can become one: bindings are the same.
+      // Carry them to the new text with remapped spans so the next edit's `before` lookup hits.
+      textBindings.set(after, { bindings: prev.bindings, spans: remapSpans(before, after, prev.spans, changes) });
+      return;
+    }
+    if (sameImportBindings(prev.bindings, textImportBindings(after).bindings)) return;
+  }
   void indexCache.pending.then(
     ({ index }) => index.invalidateImports(path),
     () => {},
