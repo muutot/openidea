@@ -112,6 +112,13 @@ const COLUMNS: Array<{ key: SortKey; label: string }> = [
 const activeTabPath = () => maybeEditorService()?.activeInput?.()?.path ?? null;
 const subscribeActiveTab = (fn: () => void) => maybeEditorService()?.onActiveInputChange?.(fn) ?? (() => {});
 
+// <Tree> rebuilds its row model when its getters change identity, so keep them module-level:
+// re-rendering this view with the same roots and expanded keys must not walk the tree again.
+const coverageKey = (n: CoverageNode) => n.path;
+const coverageLabel = (n: CoverageNode) => n.name;
+const coverageChildren = (n: CoverageNode) => (n.dir ? n.children : undefined);
+const coverageExpandable = (n: CoverageNode) => n.dir;
+
 /** The directories above the file `path`, outermost first; null when the tree doesn't show the file. */
 function parentsOf(nodes: readonly CoverageNode[], path: string): string[] | null {
   for (const n of nodes) {
@@ -265,10 +272,10 @@ export function CoverageView() {
         indent={12}
         maxRowInset="var(--coverage-max-row-inset)"
         roots={roots}
-        getKey={(n) => n.path}
-        getLabel={(n) => n.name}
-        getChildren={(n) => (n.dir ? n.children : undefined)}
-        isExpandable={(n) => n.dir}
+        getKey={coverageKey}
+        getLabel={coverageLabel}
+        getChildren={coverageChildren}
+        isExpandable={coverageExpandable}
         expanded={effectiveExpanded}
         onExpandedChange={(next) => {
           setExpanded(next);
