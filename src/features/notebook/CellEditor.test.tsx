@@ -62,7 +62,7 @@ function snapshot(): NotebookSnapshot {
 }
 
 function makeSession(): NotebookSession {
-  const document = snapshot();
+  let document = snapshot();
   const backend: typeof notebookBackend = {
     ...notebookBackend,
     open: async () => structuredClone(document),
@@ -70,6 +70,17 @@ function makeSession(): NotebookSession {
     environments: async () => [[], null],
     cellDocs: async () => [],
     close: async () => null,
+    edit: async (_id, _version, edit) => {
+      if (edit.type === "setSource") {
+        document = {
+          ...document,
+          version: document.version + 1,
+          dirty: true,
+          cells: document.cells.map((cell) => (cell.id === edit.cell ? { ...cell, source: edit.source } : cell)),
+        };
+      }
+      return { version: document.version, dirty: document.dirty, canUndo: true, canRedo: false };
+    },
   };
   return new NotebookSession("/p/a.ipynb", backend, true);
 }
@@ -308,5 +319,34 @@ describe("cell editor I-beam", () => {
       usePlatform.setState({ os });
       await session.close();
     }
+  });
+});
+
+describe("cell editor resync", () => {
+  it("skips the source and read-only dispatches when a local edit comes back unchanged", async () => {
+    const session = makeSession();
+    await session.load();
+    const { container, rerender, unmount } = render(
+      <CellEditor session={session} id="cell-a" source="typed text" type="code" frozen={false} />,
+    );
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor")!)!;
+    const dispatch = vi.spyOn(view, "dispatch");
+    act(() => {
+      view.dispatch({ changes: { from: 10, insert: "!" } });
+    });
+    expect(view.state.doc.toString()).toBe("typed text!");
+    dispatch.mockClear();
+    rerender(<CellEditor session={session} id="cell-a" source="typed text!" type="code" frozen={false} />);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(view.state.doc.toString()).toBe("typed text!");
+    rerender(<CellEditor session={session} id="cell-a" source="different" type="code" frozen={false} />);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(view.state.doc.toString()).toBe("different");
+    dispatch.mockClear();
+    rerender(<CellEditor session={session} id="cell-a" source="different" type="code" frozen={true} />);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(view.state.readOnly).toBe(true);
+    unmount();
+    await session.close();
   });
 });

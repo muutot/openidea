@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Anser from "anser";
 import { writeClipboardText } from "@/platform/clipboard";
 import { releaseDetached } from "@/platform/detachedDocument";
-import { tx } from "@/platform/i18n";
+import { tx, useTx } from "@/platform/i18n";
 import { useMarkdownSoftLineBreaks } from "@/platform/languageSettings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { subscribeTheme } from "@/platform/themeWatch";
@@ -128,9 +128,10 @@ function MimeBundle({ value }: { value: unknown }) {
 
 const COPIED_FEEDBACK_MS = 2000;
 
-function OutputBlock({ value, index }: { value: unknown; index: number }) {
+const OutputBlock = memo(function OutputBlock({ value, index }: { value: unknown; index: number }) {
+  const tx = useTx();
   const output = object(value);
-  const copyValue = outputCopyText(output);
+  const copyValue = useMemo(() => outputCopyText(output), [output]);
   const error = isErrorOutput(output);
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const copied = copyValue !== null && copiedText === copyValue;
@@ -188,9 +189,10 @@ function OutputBlock({ value, index }: { value: unknown; index: number }) {
       )}
     </div>
   );
-}
+});
 
-export function CellOutputs({ outputs }: { outputs: unknown[] }) {
+export const CellOutputs = memo(function CellOutputs({ outputs }: { outputs: unknown[] }) {
+  const tx = useTx();
   if (!outputs.length) return null;
   return (
     <div className={styles.outputs} aria-label={tx("Cell outputs")}>
@@ -200,7 +202,7 @@ export function CellOutputs({ outputs }: { outputs: unknown[] }) {
       ))}
     </div>
   );
-}
+});
 
 /** The only attachment fields `imageMimeUrl` reads, for the names a preview references. */
 function referencedImages(names: string[], attachments: unknown) {
@@ -217,7 +219,15 @@ function referencedImages(names: string[], attachments: unknown) {
   return images;
 }
 
-export function MarkdownCell({ source, attachments, path }: { source: string; attachments: unknown; path: string }) {
+export const MarkdownCell = memo(function MarkdownCell({
+  source,
+  attachments,
+  path,
+}: {
+  source: string;
+  attachments: unknown;
+  path: string;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const breaks = useMarkdownSoftLineBreaks() === "break";
   const parsed = useMemo(() => {
@@ -278,4 +288,4 @@ export function MarkdownCell({ source, attachments, path }: { source: string; at
       }}
     />
   );
-}
+});

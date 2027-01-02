@@ -6,6 +6,7 @@ const clipboard = vi.hoisted(() => ({ writeClipboardText: vi.fn(async (_text: st
 const notify = vi.hoisted(() => vi.fn());
 const openExternalUrl = vi.hoisted(() => vi.fn(async () => {}));
 const sanitizedSvgUrl = vi.hoisted(() => vi.fn((_source: string) => "data:image/svg+xml,clean"));
+const copyCalls = vi.hoisted(() => ({ count: 0 }));
 vi.mock("@/platform/clipboard", async (original) => ({
   ...(await original<typeof import("@/platform/clipboard")>()),
   writeClipboardText: clipboard.writeClipboardText,
@@ -23,6 +24,16 @@ vi.mock("./security", async (original) => {
       typeof bundle["image/svg+xml"] === "string" && bundle["image/svg+xml"]
         ? sanitizedSvgUrl(bundle["image/svg+xml"])
         : actual.imageMimeUrl(bundle),
+  };
+});
+vi.mock("./outputs", async (original) => {
+  const actual = await original<typeof import("./outputs")>();
+  return {
+    ...actual,
+    outputCopyText: (value: unknown) => {
+      copyCalls.count += 1;
+      return actual.outputCopyText(value);
+    },
   };
 });
 
@@ -272,5 +283,18 @@ describe("notebook copy cell outputs", () => {
       />,
     );
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("does not recompute copy text for unchanged outputs on re-render", () => {
+    const outputs = [{ output_type: "stream", name: "stdout", text: "\x1b[31mhi\x1b[0m" }];
+    copyCalls.count = 0;
+    const { rerender } = render(<CellOutputs outputs={outputs} />);
+    expect(copyCalls.count).toBe(1);
+    rerender(<CellOutputs outputs={outputs} />);
+    expect(copyCalls.count).toBe(1);
+    rerender(<CellOutputs outputs={[...outputs]} />);
+    expect(copyCalls.count).toBe(1);
+    rerender(<CellOutputs outputs={[{ ...outputs[0]! }]} />);
+    expect(copyCalls.count).toBe(2);
   });
 });

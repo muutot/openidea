@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
-import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateEffect } from "@codemirror/state";
+import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateEffect, type Text } from "@codemirror/state";
 import {
   EditorView,
   drawSelection,
@@ -99,8 +99,12 @@ export function CellEditor({
   const pairing = useRef(new Compartment());
   const initialSource = useRef(source);
   const initialDoc = useRef(doc);
+  const sentDoc = useRef<Text | null>(null);
+  const sentSource = useRef<string | null>(null);
+  const frozenRef = useRef<boolean | null>(null);
   useLayoutEffect(() => {
     if (!host.current) return;
+    frozenRef.current = null;
     const language = new Compartment();
     const configuration = [
       // Completion and hover popups leave the cell, whose border clips its content.
@@ -186,7 +190,10 @@ export function CellEditor({
           setContext("editorTextFocus", update.view.hasFocus);
         }
         if (update.docChanged && update.transactions.some((tr) => !tr.annotation(external))) {
-          session.edit({ type: "setSource", cell: id, source: update.state.doc.toString() });
+          const source = update.state.doc.toString();
+          sentDoc.current = update.state.doc;
+          sentSource.current = source;
+          session.edit({ type: "setSource", cell: id, source });
         }
       }),
     ];
@@ -228,15 +235,22 @@ export function CellEditor({
   useLayoutEffect(() => {
     const editor = view.current;
     if (!editor) return;
-    const before = editor.state.doc.toString();
-    const after = editorLines(source);
-    if (before !== after)
-      editor.dispatch({
-        changes: changeBetween(before, after),
-        // Breakpoints move with one of the cell's editors, not once per split pane.
-        annotations: [external.of(true), ...(session.viewOf(id) === editor ? [] : [mirroredChange.of(true)])],
-      });
-    editor.dispatch({ effects: readonly.current.reconfigure(EditorState.readOnly.of(frozen)) });
+    // A local keystroke already put this exact text in the editor and sent it to the session;
+    // the source prop coming back is the same string on the same document, so before === after.
+    if (editor.state.doc !== sentDoc.current || source !== sentSource.current) {
+      const before = editor.state.doc.toString();
+      const after = editorLines(source);
+      if (before !== after)
+        editor.dispatch({
+          changes: changeBetween(before, after),
+          // Breakpoints move with one of the cell's editors, not once per split pane.
+          annotations: [external.of(true), ...(session.viewOf(id) === editor ? [] : [mirroredChange.of(true)])],
+        });
+    }
+    if (frozenRef.current !== frozen) {
+      frozenRef.current = frozen;
+      editor.dispatch({ effects: readonly.current.reconfigure(EditorState.readOnly.of(frozen)) });
+    }
   }, [session, id, source, frozen]);
   const docId = doc?.doc;
   const docUri = doc?.uri;
