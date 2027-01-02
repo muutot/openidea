@@ -3,6 +3,9 @@ import { useCallback, useEffect, useState } from "react";
 import { call, commands, nextRequestId, type PythonPackage } from "./ipc";
 import { cancelRequest } from "./textSearch";
 
+/** How pip and PyPI compare names (PEP 503). */
+export const normalizePackageName = (name: string) => name.toLowerCase().replace(/[-_.]+/g, "-");
+
 export function usePythonPackages(python: string | null) {
   const [tick, setTick] = useState(0);
   const [result, setResult] = useState<{

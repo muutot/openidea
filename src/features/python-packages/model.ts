@@ -1,8 +1,8 @@
 /** What the Python Packages tool window lists, and the requirement an operation installs. */
 import type { PypiPackage, PythonPackage } from "@/platform/ipc";
+import { normalizePackageName } from "@/platform/pythonPackages";
 
-/** How pip and PyPI compare names (PEP 503). */
-export const normalize = (name: string) => name.toLowerCase().replace(/[-_.]+/g, "-");
+export const normalize = normalizePackageName;
 
 /** Whether `text` can be a distribution name, so it is worth asking PyPI for. */
 export const isPackageName = (text: string) =>

@@ -12,8 +12,7 @@ import clsx from "clsx";
 import { Button, HighlightedText, Icon, IconButton, Input, Spinner, showContextMenu, T } from "@/ui";
 import { TableSpeedSearch, useRowSpeedSearch } from "@/ui/TableSpeedSearch";
 import { useProject } from "@/platform/project";
-import { usePythonPackages } from "@/platform/pythonPackages";
-import { normalize } from "@/features/python-packages/model";
+import { normalizePackageName, usePythonPackages } from "@/platform/pythonPackages";
 import { Section, SettingToggle, Toggle } from "../components/Form";
 import {
   containerPython,
@@ -44,8 +43,8 @@ interface Job {
 }
 
 export function filterPackages(packages: readonly PythonPackage[], query: string): PythonPackage[] {
-  const q = normalize(query.trim());
-  return q ? packages.filter((p) => normalize(p.name).includes(q)) : [...packages];
+  const q = normalizePackageName(query.trim());
+  return q ? packages.filter((p) => normalizePackageName(p.name).includes(q)) : [...packages];
 }
 
 /** The snapshot of a run target interpreter; polled while one is being taken. */
