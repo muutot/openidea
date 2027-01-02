@@ -244,12 +244,11 @@ function readInterpolation(text: string, start: number): ReadInterpolation {
 }
 
 function nextElementStart(text: string, from: number): number {
-  let at = -1;
-  for (const open of ["{{", "{%", "{#"]) {
-    const found = text.indexOf(open, from);
-    if (found >= 0 && (at < 0 || found < at)) at = found;
+  for (let i = text.indexOf("{", from); i >= 0; i = text.indexOf("{", i + 1)) {
+    const next = text[i + 1];
+    if (next === "{" || next === "%" || next === "#") return i;
   }
-  return at;
+  return -1;
 }
 
 function makeVariable(token: TemplateToken, kind: TemplateVariableKind, activeFrom: number): TemplateVariable {

@@ -1,5 +1,5 @@
 import { CompletionContext } from "@codemirror/autocomplete";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
@@ -364,6 +364,41 @@ describe("project settings", () => {
     const result = await settingsCompletion(new CompletionContext(djangoState, django.length, true));
     expect(result?.from).toBe(django.length - 2);
     expect(result?.options.map((o) => o.label)).toContain("DEBUG");
+  });
+
+  it("filters non-Django documents before walking lines", async () => {
+    ipc.files = { "/p/mysite/settings.py": `DEBUG = True\n` };
+    const filler = "value = 1\n".repeat(5000);
+    const attribute = `import os\n${filler}self.DE`;
+    const state = EditorState.create({ doc: attribute });
+    const scans = vi.spyOn(Text.prototype, "iterLines");
+    try {
+      expect(await settingsCompletion(new CompletionContext(state, attribute.length, true))).toBeNull();
+      expect(scans).not.toHaveBeenCalled();
+    } finally {
+      scans.mockRestore();
+    }
+  });
+
+  it("admits every accepted import shape past the prefilter", async () => {
+    ipc.files = { "/p/mysite/settings.py": `DEBUG = True\n` };
+    const texts = [
+      "x = 1; from django.conf import settings\nsettings.DE",
+      "from\tdjango.conf\timport settings\nsettings.DE",
+      "from django import conf\nconf.settings.DE",
+      "import os, django.conf as dc\ndc.settings.DE",
+    ];
+    const results = await Promise.all(
+      texts.map((text) =>
+        settingsCompletion(new CompletionContext(EditorState.create({ doc: text }), text.length, true)),
+      ),
+    );
+    results.forEach((result, i) =>
+      expect(
+        result?.options.map((o) => o.label),
+        texts[i],
+      ).toContain("DEBUG"),
+    );
   });
 
   it("navigates from settings.DEBUG to its assignments", async () => {

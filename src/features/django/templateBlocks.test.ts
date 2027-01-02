@@ -41,12 +41,14 @@ vi.mock("@/platform/ipc", () => ({
 vi.mock("@/platform/textSearch", () => ({ streamSearch: state.search }));
 
 import type { EditorDocContext } from "@/editor/api";
+import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
 import { forgetTemplates } from "@/editor/templateResolution";
 import {
   djangoTemplateBlockCompletion,
   djangoTemplateBlockCompletionExtension,
   forgetTemplateBlocks,
 } from "./templateBlocks";
+import { templateTree } from "./templateSnapshot";
 
 const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
 
@@ -252,6 +254,31 @@ describe("Django template block names", () => {
     expect(await complete('{% extends "base.html" %}\n{% include "x.html" %}\n|')).toBeNull();
     expect(await complete('{% extends "base.html" %}\n{% if x %}|{% endif %}')).toBeNull();
     expect(state.fsReadTexts).not.toHaveBeenCalled();
+  });
+
+  it("reuses the shared template snapshot text and parse tree", async () => {
+    // Warm the base template's cached parse so only the edited snapshot's parse is observed.
+    expect((await complete('{% extends "base.html" %}\n{% block | %}'))?.options).toHaveLength(3);
+    const blockText = '{% extends "base.html" %}\n{% block co %}';
+    const blockState = EditorState.create({ doc: blockText });
+    const endText = "{% block content %}\n{% endblock ";
+    const endState = EditorState.create({ doc: endText });
+    templateTree(blockState.doc);
+    templateTree(endState.doc);
+    const parse = vi.spyOn(djangoTemplateParser, "parse");
+    const copy = vi.spyOn(Text.prototype, "toString");
+    try {
+      const blockPos = blockText.indexOf("{% block co") + "{% block co".length;
+      const block = await djangoTemplateBlockCompletion(new CompletionContext(blockState, blockPos, true));
+      expect(block?.options.map((o) => o.label)).toEqual(["content", "sidebar", "title"]);
+      const end = await djangoTemplateBlockCompletion(new CompletionContext(endState, endText.length, true));
+      expect(end?.options.map((o) => o.label)).toEqual(["content"]);
+      expect(parse).not.toHaveBeenCalled();
+      expect(copy).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+      copy.mockRestore();
+    }
   });
 
   it("completes the innermost open block in endblock, with a prefix or an unclosed tag", async () => {

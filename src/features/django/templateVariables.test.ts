@@ -422,6 +422,31 @@ describe("parseTemplateVariables", () => {
     expect(href?.from).toBe(text.indexOf("href"));
     expect(href?.to).toBe(text.indexOf("href") + "href".length);
   });
+
+  it("finds the earliest delimiter among {{, {% and {# and skips stray braces", () => {
+    const text = "a{{ b }}c{% t %}{# c #}{";
+    const parsed = parseTemplateVariables(text);
+    expect(parsed.elements.map((element) => [element.kind, element.from])).toEqual([
+      ["interpolation", text.indexOf("{{")],
+      ["tag", text.indexOf("{%")],
+    ]);
+    const starts = (source: string) =>
+      parseTemplateVariables(source).elements.map((element) => [element.kind, element.from]);
+    expect(starts("{{{")).toEqual([["interpolation", 0]]);
+    expect(starts("{%")).toEqual([["tag", 0]]);
+    expect(starts("{#")).toEqual([]);
+    expect(starts("{ trailing")).toEqual([]);
+  });
+
+  it("parses a large delimiter-poor template with the expected element offsets", () => {
+    const text = "{% block x %}{% endblock %}\n".repeat(2000);
+    const parsed = parseTemplateVariables(text);
+    expect(parsed.elements).toHaveLength(4000);
+    expect(parsed.elements[0]!.from).toBe(text.indexOf("{%"));
+    const last = parsed.elements[parsed.elements.length - 1]!;
+    expect(last.from).toBe(text.lastIndexOf("{%"));
+    expect(last.to).toBe(text.length - 1);
+  });
 });
 
 describe("parsedTemplateVariables", () => {

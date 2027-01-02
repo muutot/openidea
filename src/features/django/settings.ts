@@ -139,6 +139,12 @@ export const isSettings = (path: string) =>
  */
 const DJANGO_SETTINGS_IMPORT = /^(?:from\s+django\.conf\b|from\s+django\s+import\b|import\b.*\bdjango\.conf\b)/;
 
+/**
+ * Necessary condition for `mentionsDjangoSettings`: the document contains a Django import
+ * shape that can match DJANGO_SETTINGS_IMPORT. False positives only cost the existing line walk.
+ */
+const DJANGO_SETTINGS_HINT = /from\s+django\.conf\b|from\s+django\s+import\b|import\b[^\n]*\bdjango\.conf\b/;
+
 /** The triple-quoted string open at the end of `line`, from `open` at its start. */
 function tripleQuoteAfter(line: string, open: string): string {
   let quote = open;
@@ -345,6 +351,7 @@ function where(path: string): string {
 export async function settingsCompletion(ctx: CompletionContext): Promise<CompletionResult | null> {
   const before = ctx.state.sliceDoc(Math.max(0, ctx.pos - 500), ctx.pos);
   if (!SETTING_ACCESS.test(before)) return null;
+  if (!DJANGO_SETTINGS_HINT.test(templateText(ctx.state.doc))) return null;
   if (!mentionsDjangoSettings(ctx.state.doc)) return null;
   const access = settingAccessIn(ctx.state.doc, ctx.pos);
   if (!access) return null;

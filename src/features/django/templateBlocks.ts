@@ -5,15 +5,15 @@
  * `{% endblock %}`. Comments and `{% comment %}` / `{% verbatim %}` content are skipped.
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
-import { EditorState, type Extension } from "@codemirror/state";
+import { EditorState, type Extension, type Text } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 import { editorsFor, type EditorDocContext } from "@/editor/api";
-import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
 import { templateFiles } from "@/editor/templateResolution";
 import { call, commands } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { parseDjangoTemplate, resolveDjangoTemplate, type ParsedTemplate } from "./templates";
+import { templateText, templateTree } from "./templateSnapshot";
 
 /** How deep an `extends` chain is followed. */
 const MAX_EXTENDS_DEPTH = 16;
@@ -34,9 +34,9 @@ function walk(node: SyntaxNode, visit: (node: SyntaxNode) => void) {
 }
 
 /** Whether `offset` is inside a `{# … #}` comment or the raw content of `{% comment %}` / `{% verbatim %}`. */
-function rawTemplateRegion(text: string, offset: number): boolean {
+function rawTemplateRegion(doc: Text, offset: number): boolean {
   let inside = false;
-  walk(djangoTemplateParser.parse(text).topNode, (node) => {
+  walk(templateTree(doc).topNode, (node) => {
     if (
       (node.name === "Comment" || node.name === "CommentBody" || node.name === "VerbatimBody") &&
       node.from <= offset &&
@@ -56,13 +56,13 @@ interface InProgressBlockTag {
 }
 
 /** The `{% block name` or `{% endblock name` tag still open at `offset`, with the name typed so far. */
-function inProgressBlockTag(text: string, offset: number): InProgressBlockTag | null {
+function inProgressBlockTag(text: string, doc: Text, offset: number): InProgressBlockTag | null {
   const start = text.lastIndexOf("{%", offset - 1);
   if (start < 0) return null;
   const head = text.slice(start, offset);
   if (head.includes("%}")) return null;
   const match = /^\{%\s*(block|endblock)\s+([\w-]*)$/.exec(head);
-  if (!match || rawTemplateRegion(text, offset)) return null;
+  if (!match || rawTemplateRegion(doc, offset)) return null;
   return { kind: match[1] as BlockTagKind, prefix: match[2]! };
 }
 
@@ -154,7 +154,7 @@ async function readTemplateTexts(paths: readonly string[]): Promise<Map<string, 
   for (const path of new Set(paths)) {
     const open = editorsFor(path)[0];
     if (open) {
-      out.set(path, open.view.state.doc.toString());
+      out.set(path, templateText(open.view.state.doc));
       continue;
     }
     const cached = diskTexts.get(path);
@@ -235,15 +235,16 @@ export async function djangoTemplateBlockCompletion(ctx: CompletionContext): Pro
   const line = ctx.state.doc.lineAt(ctx.pos);
   const before = ctx.state.sliceDoc(line.from, ctx.pos);
   if (!before.includes("{%")) return null;
-  const text = ctx.state.doc.toString();
-  const tag = inProgressBlockTag(text, ctx.pos);
+  const doc = ctx.state.doc;
+  const text = templateText(doc);
+  const tag = inProgressBlockTag(text, doc, ctx.pos);
   if (!tag) return null;
   const from = ctx.pos - tag.prefix.length;
   if (tag.kind === "endblock") {
     const name = openBlockAt(text, ctx.pos);
     return name ? { from, validFor: VALID_FOR, options: [{ label: name, type: "property", boost: 50 }] } : null;
   }
-  const info = parseDjangoTemplate(text);
+  const info = parseDjangoTemplate(text, templateTree(doc));
   if (!info.extends) return null;
   const path = ipcPath(ctx.state.languageDataAt<string>(TEMPLATE_PATH_KEY, ctx.pos)[0] ?? "");
   const files = await templateFiles();
