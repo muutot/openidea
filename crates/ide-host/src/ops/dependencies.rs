@@ -799,9 +799,11 @@ pub async fn dependency_versions(
                     }
                     // Asking pip runs the project's interpreter.
                     project.require_trust()?;
-                    let found = match super::sdk::effective_python(&config_dir, &project, Some(snap.path.as_ref())) {
-                        Some(python) => {
-                            ide_sdk::python::configured_index(&python, Some(&project.root), &cancel)?.is_some()
+                    let near = snap.path.parent().unwrap_or(std::path::Path::new(""));
+                    let found = match super::python::recent_effective_python(&config_dir, &project, near) {
+                        Some(environment) => {
+                            ide_sdk::python::configured_index(&environment.interpreter, Some(&project.root), &cancel)?
+                                .is_some()
                         }
                         None => false,
                     };
