@@ -328,4 +328,22 @@ describe("where the import form action is offered", () => {
     await action.run();
     expect(view.state.doc.toString()).toBe("# x\nimport os\nos.getcwd()\n");
   });
+
+  it("offers the same conversion while the document and caret stay on the import", async () => {
+    const view = mount("import ¦os\nos.getcwd()\n");
+    const first = await actionOf(view);
+    expect(first?.label).toBe("Convert to 'from os import …'");
+    expect((await actionOf(view))?.label).toBe(first?.label);
+    view.dispatch({ selection: { anchor: 8 } });
+    expect((await actionOf(view))?.label).toBe(first?.label);
+  });
+
+  it("recomputes the conversion after a document change", async () => {
+    const view = mount("import ¦os\nos.getcwd()\n");
+    expect((await actionOf(view))?.label).toBe("Convert to 'from os import …'");
+    view.dispatch({ changes: { from: view.state.doc.length, insert: "os.chdir('/')\n" } });
+    const action = (await actionOf(view))!;
+    await action.run();
+    expect(view.state.doc.toString()).toBe("from os import chdir, getcwd\ngetcwd()\nchdir('/')\n");
+  });
 });

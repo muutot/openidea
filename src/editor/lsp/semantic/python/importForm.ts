@@ -4,7 +4,7 @@
  * Neither is offered where the new code could mean something else.
  */
 import { ensureSyntaxTree, language, syntaxTree } from "@codemirror/language";
-import type { ChangeSpec, EditorState } from "@codemirror/state";
+import type { ChangeSpec, EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
@@ -79,8 +79,21 @@ interface ScopeNames {
   quoted: Set<string>;
 }
 
+/** What each import statement of a document was found to name around; a document's text never changes. */
+const aroundByDoc = new WeakMap<Text, Map<string, ScopeNames | null>>();
+
 /** What the scope of `statement` names, or null when some of it can't be known. */
 export function namesAround(state: EditorState, statement: SyntaxNode): ScopeNames | null {
+  const key = `${statement.from}:${statement.to}`;
+  let byStatement = aroundByDoc.get(state.doc);
+  if (!byStatement) aroundByDoc.set(state.doc, (byStatement = new Map()));
+  if (byStatement.has(key)) return byStatement.get(key)!;
+  const around = computeNamesAround(state, statement);
+  byStatement.set(key, around);
+  return around;
+}
+
+function computeNamesAround(state: EditorState, statement: SyntaxNode): ScopeNames | null {
   // An `except ImportError` may count on what the statement raises.
   for (let up = statement.parent; up; up = up.parent) if (up.name === "TryStatement") return null;
   const scope = scopeAround(statement);

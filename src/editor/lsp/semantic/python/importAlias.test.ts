@@ -259,4 +259,23 @@ describe("where the import alias actions are offered", () => {
     await (await actionOf(view, "python.removeImportAlias"))!.run();
     expect(view.state.doc.toString()).toBe(`import a\n${filler}a.c()\n`);
   });
+
+  it("offers the same alias while the document and caret stay on the import", async () => {
+    const view = mount("import ¦a\nb = a.c\n");
+    const first = await actionOf(view, "python.addImportAlias");
+    expect(first?.label).toBe("Add alias for 'a'…");
+    expect((await actionOf(view, "python.addImportAlias"))?.label).toBe(first?.label);
+    view.dispatch({ selection: { anchor: 8 } });
+    expect((await actionOf(view, "python.addImportAlias"))?.label).toBe(first?.label);
+  });
+
+  it("recomputes the alias after a document change", async () => {
+    const view = mount("import ¦a\nb = a.c\n");
+    expect((await actionOf(view, "python.addImportAlias"))?.label).toBe("Add alias for 'a'…");
+    view.dispatch({ changes: { from: view.state.doc.length, insert: "d = a.e\n" } });
+    const action = (await actionOf(view, "python.addImportAlias"))!;
+    promptInput.mockResolvedValue("z");
+    await action.run();
+    expect(view.state.doc.toString()).toBe("import a as z\nb = z.c\nd = z.e\n");
+  });
 });
