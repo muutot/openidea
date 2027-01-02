@@ -115,6 +115,49 @@ function commentPlaceholderFold(
   return { from, to: from + closeOffset, text };
 }
 
+/** The offsets a comment fold placeholder would cover, without building its text. */
+function commentPlaceholderRange(state: EditorState, first: Line, end: Line): { from: number; to: number } | null {
+  const lead = first.text.length - first.text.trimStart().length;
+  const from = first.from + lead;
+  // A blank first line made the old `source` start with "\n"; no branch can match.
+  if (from >= first.to) return null;
+  const head = first.text.slice(lead);
+  // @doc/@moduledoc/@typedoc prefixes may span lines via `\s+`; keep the old path.
+  if (head.startsWith("@")) {
+    const doc = commentPlaceholderFold(state, first, end);
+    return doc ? { from: doc.from, to: doc.to } : null;
+  }
+  if (head.startsWith("/*") && !head.startsWith("/**/")) {
+    const prefix = head.startsWith("/**") ? "/**" : "/*";
+    const close = findCommentClose(state, end, from + prefix.length, "*/");
+    return close < 0 ? null : { from, to: close + 2 };
+  }
+  const lineDoc = /^\/\/[/!](?!\/)/.exec(head);
+  if (lineDoc) {
+    const prefix = lineDoc[0];
+    for (let n = first.number + 1; n <= end.number; n++) {
+      if (!state.doc.line(n).text.trimStart().startsWith(prefix)) return null;
+    }
+    return { from, to: end.to };
+  }
+  const quote = /^(?:(?:~[A-Za-z])?|[rRuU]?)("""|''')/.exec(head);
+  if (!quote) return null;
+  const suffix = quote[1]!;
+  const close = findCommentClose(state, end, from + quote[0].length, suffix);
+  return close < 0 ? null : { from, to: close + suffix.length };
+}
+
+/** Absolute offset of the first `suffix` (no newlines) in state.doc from `start` through end.to, or -1. */
+function findCommentClose(state: EditorState, end: Line, start: number, suffix: string): number {
+  const line = state.doc.lineAt(start);
+  for (let n = line.number; n <= end.number; n++) {
+    const text = state.doc.line(n).text;
+    const idx = text.indexOf(suffix, n === line.number ? start - line.from : 0);
+    if (idx >= 0) return state.doc.line(n).from + idx;
+  }
+  return -1;
+}
+
 /** Converts backend line ranges to offsets in `state`. */
 export function foldsFromRanges(state: EditorState, ranges: readonly FoldRange[]): BackendFold[] {
   const out: BackendFold[] = [];
@@ -129,7 +172,7 @@ export function foldsFromRanges(state: EditorState, ranges: readonly FoldRange[]
       continue;
     }
     if (r.kind === "comment") {
-      const doc = commentPlaceholderFold(state, first, end);
+      const doc = commentPlaceholderRange(state, first, end);
       if (doc) {
         out.push({ from: doc.from, to: doc.to, kind: r.kind, endLine: end.number });
         continue;

@@ -518,6 +518,78 @@ describe("foldsFromRanges", () => {
     state = state.update({ changes: { from: 0, insert: "// x\n" } }).state;
     expect(state.field(backendFolds).map((f) => f.endLine)).toEqual([4, 7]);
   });
+
+  it("keeps a Python '#' comment run on the generic fold without slicing its text", () => {
+    const s = EditorState.create({ doc: ["# Adds a value.", "# More detail.", "value = 1"].join("\n") });
+    const first = s.doc.line(1);
+    const end = s.doc.line(2);
+    const slice = vi.spyOn(s.doc, "sliceString");
+    try {
+      expect(foldsFromRanges(s, [{ start_line: 0, end_line: 1, kind: "comment" }])).toEqual([
+        { from: first.to, to: end.to, kind: "comment", endLine: 2 },
+      ]);
+      expect(slice).not.toHaveBeenCalled();
+    } finally {
+      slice.mockRestore();
+    }
+  });
+
+  it.each([
+    ["triple-single-quoted", "'''"],
+    ["raw triple-single-quoted", "r'''"],
+  ])("folds a %s docstring through its opening and closing quotes", (_, opening) => {
+    const s = EditorState.create({
+      doc: ["def f():", `    ${opening}Doc`, "    More detail.", "    '''", "    pass"].join("\n"),
+    });
+    const first = s.doc.line(2);
+    const end = s.doc.line(4);
+    expect(foldsFromRanges(s, [{ start_line: 1, end_line: 3, kind: "comment" }])).toEqual([
+      { from: first.from + 4, to: end.to, kind: "comment", endLine: 4 },
+    ]);
+  });
+
+  it("leaves an empty '/**/' block to the generic fold", () => {
+    const s = EditorState.create({ doc: "/**/\nconst value = 1;" });
+    expect(foldsFromRanges(s, [{ start_line: 0, end_line: 1, kind: "comment" }])).toEqual([
+      { from: s.doc.line(1).to, to: s.doc.line(2).to, kind: "comment", endLine: 2 },
+    ]);
+  });
+
+  it.each([
+    ["block comment missing its closing marker", "/**\n * No end\nvalue = 1", 2],
+    ["block comment whose closing marker lies past the range", "/**\n * No end\n*/\nvalue = 1", 1],
+    ["quoted docstring missing its closing marker", "'''Doc\nMore detail.", 1],
+  ])("falls back to the generic fold for a %s", (_, doc, endLine) => {
+    const s = EditorState.create({ doc });
+    expect(foldsFromRanges(s, [{ start_line: 0, end_line: endLine, kind: "comment" }])).toEqual([
+      { from: s.doc.line(1).to, to: s.doc.line(endLine + 1).to, kind: "comment", endLine: endLine + 1 },
+    ]);
+  });
+
+  it("does not slice comment range text for '#', '///' and '\"\"\"' folds", () => {
+    for (const [doc, endLine, fromLine] of [
+      ["# One.\n# Two.\nvalue = 1", 1, 1],
+      ["/// One.\n/// Two.\nvalue = 1", 1, 0],
+      ['"""One.\nTwo.\n"""\nvalue = 1', 2, 0],
+    ] as const) {
+      const s = EditorState.create({ doc });
+      const first = s.doc.line(1);
+      const end = s.doc.line(endLine + 1);
+      const expected = {
+        from: fromLine ? first.to : first.from,
+        to: end.to,
+        kind: "comment" as const,
+        endLine: endLine + 1,
+      };
+      const slice = vi.spyOn(s.doc, "sliceString");
+      try {
+        expect(foldsFromRanges(s, [{ start_line: 0, end_line: endLine, kind: "comment" }]), doc).toEqual([expected]);
+        expect(slice, doc).not.toHaveBeenCalled();
+      } finally {
+        slice.mockRestore();
+      }
+    }
+  });
 });
 
 describe("foldSelectionEffects (⌘.)", () => {
@@ -905,6 +977,20 @@ describe("comment placeholders", () => {
     const { view, range } = foldComment("  /**\n   * Summary.\n   */\n  class A {}", 2);
     expect(range.from).toBe(2);
     expect(view.dom.querySelector(".cm-line")?.textContent).toBe("  /** Summary. */");
+    view.destroy();
+  });
+
+  it("folds an '@doc' docstring whose opening quotes are on the next line", () => {
+    const { view, range } = foldComment('@doc\n"""\nFunction docs.\nMore detail.\n"""', 4);
+    expect(range.from).toBe(0);
+    expect(range.to).toBe(view.state.doc.length);
+    expect(view.dom.querySelector(".cm-line")?.textContent).toBe('@doc\n""" Function docs. ..."""');
+    view.destroy();
+  });
+
+  it("keeps the generic placeholder when a comment range starts on a blank line", () => {
+    const { view } = foldComment("\n/// Docs.\n/// More detail.", 2);
+    expect(view.dom.querySelector(".cm-line")?.textContent).toBe("…");
     view.destroy();
   });
 });
