@@ -529,6 +529,14 @@ describe("language pages", () => {
     ];
     expect(filterPackages(pkgs, "dj").map((p) => p.name)).toEqual(["Django"]);
     expect(filterPackages(pkgs, "")).toHaveLength(2);
+    const dashed = [
+      { name: "typing_extensions", version: "4.12.2" },
+      { name: "zope.interface", version: "7.0" },
+    ];
+    expect(filterPackages(dashed, "typing-extensions").map((p) => p.name)).toEqual(["typing_extensions"]);
+    expect(filterPackages(dashed, "zope-interface").map((p) => p.name)).toEqual(["zope.interface"]);
+    expect(filterPackages(dashed, "Typing.Extensions").map((p) => p.name)).toEqual(["typing_extensions"]);
+    expect(filterPackages(dashed, "nothing-here")).toEqual([]);
     expect(tildify("/Users/me/p/.venv/bin/python")).toBe("~/p/.venv/bin/python");
     expect(tildify("C:/Users/me/.m2/wrapper/dists/apache-maven-3.9.16")).toBe(
       "~/.m2/wrapper/dists/apache-maven-3.9.16",

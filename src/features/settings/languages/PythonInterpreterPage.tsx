@@ -13,6 +13,7 @@ import { Button, HighlightedText, Icon, IconButton, Input, Spinner, showContextM
 import { TableSpeedSearch, useRowSpeedSearch } from "@/ui/TableSpeedSearch";
 import { useProject } from "@/platform/project";
 import { usePythonPackages } from "@/platform/pythonPackages";
+import { normalize } from "@/features/python-packages/model";
 import { Section, SettingToggle, Toggle } from "../components/Form";
 import {
   containerPython,
@@ -43,8 +44,8 @@ interface Job {
 }
 
 export function filterPackages(packages: readonly PythonPackage[], query: string): PythonPackage[] {
-  const q = query.trim().toLowerCase();
-  return q ? packages.filter((p) => p.name.toLowerCase().includes(q)) : [...packages];
+  const q = normalize(query.trim());
+  return q ? packages.filter((p) => normalize(p.name).includes(q)) : [...packages];
 }
 
 /** The snapshot of a run target interpreter; polled while one is being taken. */
