@@ -126,7 +126,6 @@ function planMethod(state: EditorState, fn: SyntaxNode): MethodPlan | null {
   if (!body || body.name !== "Body") return null;
   const cls = body.parent;
   if (!cls || cls.name !== "ClassDefinition") return null;
-  if (hasSyntaxError(cls)) return null;
 
   const nameNode = defName(fn);
   if (!nameNode) return null;
@@ -138,6 +137,8 @@ function planMethod(state: EditorState, fn: SyntaxNode): MethodPlan | null {
   const params = fn.getChild("ParamList");
   if (!params || !plainReceiver(state, params)) return null;
   if (!hasReturnOrYield(fn.getChild("Body"))) return null;
+  // Only walk the whole class once the method looks convertible.
+  if (hasSyntaxError(cls)) return null;
 
   const line = state.doc.lineAt(fn.from);
   const indent = state.sliceDoc(line.from, fn.from);

@@ -258,6 +258,10 @@ describe("availability", () => {
     ],
     ["a syntax error in the method", "class C:\n    def value(self):\n        return ¦1 +\n"],
     ["a syntax error in the class", "class C:\n    def value(self):\n        return ¦1\n    x =\n"],
+    [
+      "a syntax error in the class behind a method with extra parameters",
+      "class C:\n    def value(self, x):\n        return ¦1\n    x =\n",
+    ],
     ["a top-level function", "def value(self):\n    return ¦1\n"],
     [
       "a function nested in a method",
