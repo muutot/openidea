@@ -313,6 +313,18 @@ class A:
       iterate.mockRestore();
     }
   });
+
+  it("does not walk unrelated statements or loop bodies inside a method", () => {
+    const body = Array.from({ length: 200 }, (_, i) => `    x${i} = ${i}`).join("\n");
+    const state = stateOf(`class A:\n  def foo(self):\n    self = 1\n${body}\n    for i in xs:\n      y = i\n`);
+    const iterate = vi.spyOn(TreeCursor.prototype, "iterate");
+    try {
+      expect(methodFirstArgFindings(state).map((f) => f.name)).toEqual(["self"]);
+      expect(iterate.mock.contexts.map((cursor) => (cursor as TreeCursor).name)).toEqual(["AssignStatement"]);
+    } finally {
+      iterate.mockRestore();
+    }
+  });
 });
 
 const PATH = "/p/a.py";

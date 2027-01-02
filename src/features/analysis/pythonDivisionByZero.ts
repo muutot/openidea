@@ -249,6 +249,50 @@ function knownValue(node: SyntaxNode, doc: Text, scope: ScopeInfo | null): Known
   }
 }
 
+/** The operand of a `+`/`-` unary expression, or null when the shape is not one knownValue folds. */
+function unaryOperand(node: SyntaxNode, doc: Text): SyntaxNode | null {
+  const children = childrenOf(node);
+  if (children.length !== 2) return null;
+  const op = doc.sliceString(children[0]!.from, children[0]!.to);
+  return op === "+" || op === "-" ? children[1]! : null;
+}
+
+/** Whether knownValue on `node` can reach a VariableName and so needs the scope. */
+function usesName(node: SyntaxNode, doc: Text): boolean {
+  switch (node.name) {
+    case "VariableName":
+      return true;
+    case "ParenthesizedExpression": {
+      const content = parenthesizedContent(node);
+      return content !== null && usesName(content, doc);
+    }
+    case "UnaryExpression": {
+      const operand = unaryOperand(node, doc);
+      return operand !== null && usesName(operand, doc);
+    }
+    default:
+      return false;
+  }
+}
+
+/** Whether `node` can be a valid dividend without the scope; names may resolve to one. */
+function possibleDividend(node: SyntaxNode, operator: "/" | "//" | "%", doc: Text): boolean {
+  if (usesName(node, doc)) return true;
+  const dividend = knownValue(node, doc, null);
+  if (!dividend) return false;
+  if (operator === "%" && dividend.string) return false;
+  if (dividend.number === null) return false;
+  if (operator !== "/" && dividend.number === "complex") return false;
+  return true;
+}
+
+/** Whether `node` can be a zero divisor without the scope; names may resolve to one. */
+function possibleZeroDivisor(node: SyntaxNode, doc: Text): boolean {
+  if (usesName(node, doc)) return true;
+  const divisor = knownValue(node, doc, null);
+  return !!divisor && divisor.zero;
+}
+
 function isTopLevelStatement(node: SyntaxNode, container: SyntaxNode | null): boolean {
   if (!container) return false;
   let parent = node.parent;
@@ -586,10 +630,11 @@ export function divisionByZeroFindings(state: EditorState, tree?: Tree): Divisio
         children.length !== 3 ||
         children[1]!.name !== "ArithOp" ||
         children[1]!.from !== opNode.from ||
-        children[1]!.to !== opNode.to ||
-        hasError(node)
+        children[1]!.to !== opNode.to
       )
         return;
+      if (!possibleDividend(children[0]!, operator, doc) || !possibleZeroDivisor(children[2]!, doc)) return;
+      if (hasError(node)) return;
       check(children[0]!, children[2]!, operator, scopeAt(node), node.from, node.to);
       return;
     }
@@ -599,13 +644,14 @@ export function divisionByZeroFindings(state: EditorState, tree?: Tree): Divisio
       const op = doc.sliceString(opNode.from, opNode.to);
       const operator = op === "/=" ? "/" : op === "//=" ? "//" : op === "%=" ? "%" : null;
       if (!operator) return;
-      if (hasError(node)) return;
       const children = childrenOf(node);
       const opAt = children.findIndex((child) => child.name === "UpdateOp");
       if (opAt < 0) return;
       const targets = children.slice(0, opAt);
       const values = children.slice(opAt + 1);
       if (targets.length !== 1 || values.length !== 1) return;
+      if (!possibleDividend(targets[0]!, operator, doc) || !possibleZeroDivisor(values[0]!, doc)) return;
+      if (hasError(node)) return;
       check(targets[0]!, values[0]!, operator, scopeAt(node), node.from, node.to);
     }
   };

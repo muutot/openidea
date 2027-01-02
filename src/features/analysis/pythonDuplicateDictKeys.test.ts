@@ -1,6 +1,7 @@
 import { languages } from "@codemirror/language-data";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { TreeCursor } from "@lezer/common";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { contributedIntentions, contributedQuickFixes, type EditorDocContext } from "@/editor/api";
 import { diagnosticsFor, setFileDiagnostics } from "@/editor/lsp/diagnostics";
@@ -148,6 +149,23 @@ describe("duplicateDictKeyFindings", () => {
     expect(check("dict([('a', 1)], a=2)")).toEqual(["'a'", "a"]);
     expect(check("dict([(1, 2), (1, 3)])")).toEqual(["1", "1"]);
     expect(findingsOf("dict([('a', 1), ('a', 2)])").map((f) => f.changes)).toEqual([null, null]);
+  });
+
+  it("does not walk call subtrees for non-dict calls", () => {
+    const state = stateOf("f(g(1), h(2))\nx = obj.m(3)");
+    const iterate = vi.spyOn(TreeCursor.prototype, "iterate");
+    try {
+      expect(duplicateDictKeyFindings(state)).toEqual([]);
+      expect(iterate).not.toHaveBeenCalled();
+    } finally {
+      iterate.mockRestore();
+    }
+  });
+
+  it("still rejects malformed dict() calls after the shape gate", () => {
+    expect(check("dict(a=1, a=2")).toEqual([]);
+    expect(check("dict(a=1, a=)")).toEqual([]);
+    expect(check("dict(a=1, a=2)")).toEqual(["a", "a"]);
   });
 
   it("ignores dict() when the name is bound or imported", () => {

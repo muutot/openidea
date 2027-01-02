@@ -145,12 +145,12 @@ function setLiteralFor(arg: SyntaxNode, doc: Text): string | null {
 }
 
 function callFinding(node: SyntaxNode, doc: Text): SetFunctionToLiteralFinding | null {
-  if (hasError(node) || hasComment(node)) return null;
   const parts = childrenOf(node);
   if (parts.length !== 2) return null;
   const [callee, args] = parts;
   if (callee!.name !== "VariableName" || doc.sliceString(callee!.from, callee!.to) !== "set") return null;
   if (args!.name !== "ArgList") return null;
+  if (hasError(node) || hasComment(node)) return null;
   const arg = singleArgument(args!, doc);
   if (!arg) return null;
   const literal = setLiteralFor(arg, doc);

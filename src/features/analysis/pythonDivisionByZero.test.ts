@@ -1,3 +1,4 @@
+import { syntaxTree } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -314,6 +315,43 @@ describe("divisionByZeroFindings", () => {
     expect(check("x /= \n")).toEqual([]);
     expect(check("1 / (\n")).toEqual([]);
     expect(check("1 + (0\n")).toEqual([]);
+  });
+
+  it("reports unary signs over booleans and names", () => {
+    expect(check("-False / 0")).toEqual(["-False / 0"]);
+    expect(check("1 / -False")).toEqual(["1 / -False"]);
+    expect(check("x = 0\n-x / 0\n")).toEqual(["-x / 0"]);
+    expect(check("x = 1\n-x // 0\n")).toEqual(["-x // 0"]);
+  });
+
+  it("does not collect a scope for divisions and remainders that cannot involve a zero or a number", () => {
+    const state = stateOf(
+      "def outer():\n" +
+        "    def inner():\n" +
+        "        pass\n" +
+        "    x = 1\n" +
+        "    y = x / 2\n" +
+        "    z = x % 2\n" +
+        "    w = x // 2\n" +
+        "    return '%s' % y\n",
+    );
+    // `SyntaxNode` is only an interface in @lezer/common; nodes share an unexported base class.
+    let proto: { getChild(type: string): unknown } | null = Object.getPrototypeOf(syntaxTree(state).topNode);
+    while (proto && !Object.prototype.hasOwnProperty.call(proto, "getChild")) {
+      proto = Object.getPrototypeOf(proto) as { getChild(type: string): unknown } | null;
+    }
+    if (!proto) throw new Error("Syntax nodes do not expose getChild");
+    const getChild = vi.spyOn(proto, "getChild");
+    try {
+      expect(divisionByZeroFindings(state)).toEqual([]);
+      expect(
+        getChild.mock.calls
+          .map((call) => call[0])
+          .filter((name) => name === "VariableName" || name === "Body" || name === "ParamList"),
+      ).toEqual([]);
+    } finally {
+      getChild.mockRestore();
+    }
   });
 });
 

@@ -218,14 +218,22 @@ export function methodFirstArgFindings(state: EditorState, tree?: Tree): MethodF
   const visit = (node: SyntaxNode) => {
     if (node.name === "AssignStatement" || node.name === "UpdateStatement" || node.name === "ForStatement") {
       const method = wrappingMethod(node, doc);
-      if (!method || hasError(node)) return;
+      if (!method) return;
       const targets =
         node.name === "AssignStatement"
           ? assignmentTargets(node, doc)
           : node.name === "UpdateStatement"
             ? updateTargets(node, doc)
             : forTargets(node, doc);
-      check(method, targets);
+      if (!targets.length) return;
+      const first = firstOf(method);
+      if (!first) return;
+      const matching = targets.filter((target) => target.name === first.name);
+      if (!matching.length) return;
+      if (hasError(node)) return;
+      for (const target of matching) {
+        findings.push({ from: target.from, to: target.to, name: target.name });
+      }
     } else if (node.name === "FunctionDefinition" || node.name === "ClassDefinition") {
       const name = definitionName(node, doc);
       if (!name) return;

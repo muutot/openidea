@@ -1,6 +1,7 @@
 import { languages } from "@codemirror/language-data";
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { TreeCursor } from "@lezer/common";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { contributedIntentions, contributedQuickFixes, type EditorDocContext } from "@/editor/api";
 import { diagnosticsFor, setFileDiagnostics } from "@/editor/lsp/diagnostics";
@@ -100,6 +101,7 @@ describe("setFunctionToLiteralFindings", () => {
     expect(check("set([1,  # c\n    2])")).toEqual([]);
     expect(check("set(  # c\n    [1, 2])")).toEqual([]);
     expect(check("set([1, 2]  # c\n)")).toEqual([]);
+    expect(check("set([1, 2],  # c\n)")).toEqual([]);
     expect(check("set([1, 2])  # c")).toEqual(["set([1, 2])"]);
   });
 
@@ -108,6 +110,18 @@ describe("setFunctionToLiteralFindings", () => {
     expect(check("set([1, 2")).toEqual([]);
     expect(check("set(")).toEqual([]);
     expect(check("set((1, 2)")).toEqual([]);
+    expect(check("set([1, 2], 3")).toEqual([]);
+  });
+
+  it("does not walk call subtrees for non-set calls", () => {
+    const state = stateOf("f(g(1), h(2))\nx = obj.m(3)\n");
+    const iterate = vi.spyOn(TreeCursor.prototype, "iterate");
+    try {
+      expect(setFunctionToLiteralFindings(state)).toEqual([]);
+      expect(iterate).not.toHaveBeenCalled();
+    } finally {
+      iterate.mockRestore();
+    }
   });
 
   it.each([

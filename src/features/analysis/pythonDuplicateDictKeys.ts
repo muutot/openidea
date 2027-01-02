@@ -708,12 +708,12 @@ function pairKey(node: SyntaxNode, doc: Text): KeyOccurrence | null {
 }
 
 function dictCallOccurrences(node: SyntaxNode, doc: Text): KeyOccurrence[] {
-  if (hasError(node)) return [];
   const parts = childrenOf(node);
   if (parts.length !== 2) return [];
   const [callee, args] = parts;
   if (callee!.name !== "VariableName" || doc.sliceString(callee!.from, callee!.to) !== "dict") return [];
   if (args!.name !== "ArgList") return [];
+  if (hasError(node)) return [];
   const inner = bracketed(args!, "(", ")", doc);
   if (!inner) return [];
   const segments: SyntaxNode[][] = [[]];
