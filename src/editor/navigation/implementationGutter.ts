@@ -445,10 +445,15 @@ export async function fillMarkers(
     );
   }
   const ownClasses = resolver?.byPath.get(path) ?? [];
+  const ownerByPos = new Map<string, MarkerCandidate>();
+  for (const k of candidates) {
+    const key = `${k.line}:${k.col}`;
+    if (!k.method && !ownerByPos.has(key)) ownerByPos.set(key, k);
+  }
   const classOf = (c: MarkerCandidate): ClassInheritance | undefined => {
     const at = c.method ? c.owner : c;
     if (!at) return;
-    const owner = c.method ? candidates.find((k) => !k.method && k.line === at.line && k.col === at.col) : c;
+    const owner = c.method ? ownerByPos.get(`${at.line}:${at.col}`) : c;
     if (!owner) return;
     return ownClasses.find((cls) => cls.line === owner.line && cls.col === owner.col && cls.name === owner.name);
   };

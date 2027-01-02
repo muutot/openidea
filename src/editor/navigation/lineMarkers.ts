@@ -294,6 +294,115 @@ const FENCES = [`"""`, `'''`];
 /** Code of a line without comments, strings and docstring text; null for a line with no code. */
 type CodeLine = string | null;
 
+const indentOf = (s: string) => s.length - s.trimStart().length;
+
+type Declaration = {
+  line: number;
+  end: number;
+  name: string;
+  /** First cleaned code line after `line` (-1 until found). */
+  nextCode: number;
+  /** First cleaned code line after `line` that ends an indentation body (-1 until found). */
+  breakLine: number;
+  /** Cursors up to which the two searches above have run. */
+  nextSearched: number;
+  breakSearched: number;
+};
+
+type FileScan = {
+  /** Cleaned code per absolute line; null for blank, comment, fence or docstring lines. */
+  code: CodeLine[];
+  /** Fence open at the start of each line, as scanned from line 0. */
+  fenceAt: (string | null)[];
+  declarations: Declaration[];
+  scanned: number;
+  fence: string | null;
+};
+
+/** Per-file text analysis, shared by every target of the same `lines` array (one readFiles result). */
+const fileScans = new WeakMap<readonly string[], FileScan>();
+
+function scanUpTo(lines: readonly string[], targetIndex: number): FileScan {
+  let scan = fileScans.get(lines);
+  if (!scan) {
+    scan = { code: [], fenceAt: [], declarations: [], scanned: 0, fence: null };
+    fileScans.set(lines, scan);
+  }
+  const limit = Math.min(targetIndex, lines.length);
+  while (scan.scanned < limit) {
+    const l = scan.scanned++;
+    const line = lines[l] ?? "";
+    const fence = scan.fence;
+    scan.fenceAt.push(fence);
+    scan.code.push(null);
+    if (fence) {
+      if ((line.split(fence).length - 1) % 2 === 1) scan.fence = null;
+      continue;
+    }
+    // Comments first: a `#`/`//` line cannot open a docstring fence either.
+    const text = line.replace(/(^|\s)(#|\/\/).*$/, "$1");
+    if (!text.trim()) continue;
+    const opened = FENCES.find((f) => (text.split(f).length - 1) % 2 === 1);
+    if (opened) {
+      scan.fence = opened;
+      continue;
+    }
+    // A single-line docstring (fences open and close on the line) is text too.
+    if (FENCES.some((f) => text.includes(f)) || /^\s*(\*|\/\*)/.test(line)) continue;
+    scan.code[l] = text;
+    const m = TYPE_DECLARATION.exec(text);
+    if (m)
+      scan.declarations.push({
+        line: l,
+        end: m.index + m[0].length,
+        name: (m[1] ?? m[2])!,
+        nextCode: -1,
+        breakLine: -1,
+        nextSearched: l + 1,
+        breakSearched: l + 1,
+      });
+  }
+  return scan;
+}
+
+/** First cleaned code line in (d.line, targetIndex), matching bodyHolds' `next`. */
+function nextCodeLine(scan: FileScan, d: Declaration, targetIndex: number): number {
+  if (d.nextCode !== -1) return d.nextCode < targetIndex ? d.nextCode : -1;
+  const until = Math.min(targetIndex, scan.scanned);
+  for (let i = d.nextSearched; i < until; i++) {
+    if (scan.code[i] != null) {
+      d.nextCode = i;
+      d.nextSearched = i + 1;
+      return i;
+    }
+  }
+  d.nextSearched = Math.max(d.nextSearched, until);
+  return -1;
+}
+
+/** First cleaned code line in (d.line, targetIndex] whose indent ends an indentation body. */
+function breakLineFor(scan: FileScan, d: Declaration, own: number, targetIndex: number): number {
+  if (d.breakLine !== -1) return d.breakLine <= targetIndex ? d.breakLine : -1;
+  const until = Math.min(targetIndex, scan.scanned);
+  for (let i = d.breakSearched; i < until; i++) {
+    const text = scan.code[i];
+    if (text != null && indentOf(text) <= own && !/^\s*[)\]]/.test(text)) {
+      d.breakLine = i;
+      d.breakSearched = i + 1;
+      return i;
+    }
+  }
+  d.breakSearched = Math.max(d.breakSearched, until);
+  return -1;
+}
+
+function windowCode(scan: FileScan, from: number, targetIndex: number, targetLine: string): CodeLine[] {
+  const code = scan.code.slice(from, Math.min(targetIndex, scan.code.length));
+  while (code.length < targetIndex - from) code.push(null);
+  code.push(targetLine);
+  return code;
+}
+
 /**
  * Name of the type a target sits in (the nearest type declaration above it whose body is still
  * open at the target); null without one.
@@ -302,37 +411,62 @@ type CodeLine = string | null;
  */
 export function enclosingType(lines: readonly string[] | null | undefined, target: Location): string | null {
   if (!lines) return null;
-  const targetLine = lines[target.range.start.line] ?? "";
+  const targetIndex = target.range.start.line;
+  const targetLine = lines[targetIndex] ?? "";
   const receiver = GO_RECEIVER.exec(targetLine)?.[1];
   if (receiver) return receiver;
-  const from = Math.max(0, target.range.start.line - 2000);
-  const code: CodeLine[] = [];
-  const declarations: { line: number; end: number; name: string }[] = [];
-  let fence: string | null = null;
-  for (let l = from; l < target.range.start.line; l++) {
-    const line = lines[l] ?? "";
-    code.push(null);
-    if (fence) {
-      if ((line.split(fence).length - 1) % 2 === 1) fence = null;
-      continue;
+  const from = Math.max(0, targetIndex - 2000);
+  if (from >= lines.length) return null;
+  const scan = scanUpTo(lines, targetIndex);
+  // A window scan starts with no open fence; a fence opened above the 2000-line window
+  // would classify its lines differently, so scan that window directly (rare).
+  if (from > 0 && scan.fenceAt[from]) {
+    const code: CodeLine[] = [];
+    const declarations: { line: number; end: number; name: string }[] = [];
+    let fence: string | null = null;
+    for (let l = from; l < targetIndex; l++) {
+      const line = lines[l] ?? "";
+      code.push(null);
+      if (fence) {
+        if ((line.split(fence).length - 1) % 2 === 1) fence = null;
+        continue;
+      }
+      const text = line.replace(/(^|\s)(#|\/\/).*$/, "$1");
+      if (!text.trim()) continue;
+      const opened = FENCES.find((f) => (text.split(f).length - 1) % 2 === 1);
+      if (opened) {
+        fence = opened;
+        continue;
+      }
+      if (FENCES.some((f) => text.includes(f)) || /^\s*(\*|\/\*)/.test(line)) continue;
+      code[l - from] = text;
+      const m = TYPE_DECLARATION.exec(text);
+      if (m) declarations.push({ line: l - from, end: m.index + m[0].length, name: (m[1] ?? m[2])! });
     }
-    // Comments first: a `#`/`//` line cannot open a docstring fence either.
-    const text = line.replace(/(^|\s)(#|\/\/).*$/, "$1");
-    if (!text.trim()) continue;
-    const opened = FENCES.find((f) => (text.split(f).length - 1) % 2 === 1);
-    if (opened) {
-      fence = opened;
-      continue;
-    }
-    // A single-line docstring (fences open and close on the line) is text too.
-    if (FENCES.some((f) => text.includes(f)) || /^\s*(\*|\/\*)/.test(line)) continue;
-    code[l - from] = text;
-    const m = TYPE_DECLARATION.exec(text);
-    if (m) declarations.push({ line: l - from, end: m.index + m[0].length, name: (m[1] ?? m[2])! });
+    code.push(targetLine);
+    const col = target.range.start.col;
+    for (const d of declarations.reverse()) if (d.name && bodyHolds(code, d.line, d.end, col)) return d.name;
+    return null;
   }
-  code.push(targetLine);
   const col = target.range.start.col;
-  for (const d of declarations.reverse()) if (d.name && bodyHolds(code, d.line, d.end, col)) return d.name;
+  let window: CodeLine[] | null = null;
+  for (let i = scan.declarations.length - 1; i >= 0; i--) {
+    const d = scan.declarations[i]!;
+    if (d.line >= targetIndex) continue;
+    if (d.line < from) break;
+    if (!d.name) continue;
+    const next = nextCodeLine(scan, d, targetIndex);
+    const braced = scan.code[d.line]!.slice(d.end).includes("{") || (next >= 0 && /^\s*\{/.test(scan.code[next]!));
+    if (braced) {
+      window ??= windowCode(scan, from, targetIndex, targetLine);
+      if (bodyHolds(window, d.line - from, d.end, col)) return d.name;
+      continue;
+    }
+    const own = indentOf(scan.code[d.line]!);
+    if (breakLineFor(scan, d, own, targetIndex) !== -1) continue;
+    if (targetLine.trim() && indentOf(targetLine) <= own && !/^\s*[)\]]/.test(targetLine)) continue;
+    return d.name;
+  }
   return null;
 }
 
@@ -362,12 +496,11 @@ function bodyHolds(code: readonly CodeLine[], line: number, end: number, col: nu
     }
     return depth > 0;
   }
-  const indent = (s: string) => s.length - s.trimStart().length;
-  const own = indent(code[line]!);
+  const own = indentOf(code[line]!);
   for (let i = line + 1; i < code.length; i++) {
     const text = code[i];
     // A wrapped header (`) : Base {`) continues the declaration.
-    if (text?.trim() && indent(text) <= own && !/^\s*[)\]]/.test(text)) return false;
+    if (text?.trim() && indentOf(text) <= own && !/^\s*[)\]]/.test(text)) return false;
   }
   return true;
 }

@@ -43,6 +43,7 @@ vi.mock("@/editor/lsp/popupStore", async (orig) => ({
 
 import {
   candidateKey,
+  enclosingType,
   markerCandidates,
   rustSelfType,
   rustRequired,
@@ -1547,6 +1548,173 @@ describe("python inheritance fallback", () => {
     const cache = emptyCache();
     await fillMarkers("/p/a.py", candidates, ALL, deps("/p/a.py"), cache);
     expect(cachedMarkers(candidates, ALL, cache)).toEqual([]);
+  });
+});
+
+describe("enclosingType", () => {
+  it("finds the nearest enclosing Python class, top-level or nested", () => {
+    const source = [
+      "class Base:",
+      "    x = 1",
+      "    class Inner:",
+      "        def m(self):",
+      "            pass",
+      "    def outer(self):",
+      "        pass",
+      "class Other:",
+      "    def n(self):",
+      "        pass",
+      "def free():",
+      "    pass",
+    ];
+    expect(enclosingType(source, loc("/p/a.py", 3, 12))).toBe("Inner");
+    expect(enclosingType(source, loc("/p/a.py", 5, 8))).toBe("Base");
+    expect(enclosingType(source, loc("/p/a.py", 8, 8))).toBe("Other");
+    expect(enclosingType(source, loc("/p/a.py", 11, 4))).toBeNull();
+    expect(enclosingType(null, loc("/p/a.py", 0))).toBeNull();
+    expect(enclosingType(undefined, loc("/p/a.py", 0))).toBeNull();
+  });
+
+  it("ignores class declarations in comments and docstrings, including single-line docstrings", () => {
+    const source = [
+      "class Real:",
+      "    # class Fake:",
+      '    # """',
+      "    def m(self):",
+      "        return 1",
+      "    config = {",
+      '        "doc": """ class Fake: """,',
+      '            "x": 1,',
+      "    }",
+      '    text = """',
+      "    class DocFake:",
+      '    """',
+      "    def after(self):",
+      "        pass",
+      "# class TopFake:",
+      "def free():",
+      "    pass",
+    ];
+    expect(enclosingType(source, loc("/p/c.py", 4, 16))).toBe("Real");
+    expect(enclosingType(source, loc("/p/c.py", 7, 12))).toBe("Real");
+    expect(enclosingType(source, loc("/p/c.py", 13, 8))).toBe("Real");
+    expect(enclosingType(source, loc("/p/c.py", 16, 4))).toBeNull();
+  });
+
+  it("keeps a class open across a wrapped header", () => {
+    const source = ["class Child(", "    Base,", "    Mixin,", "):", "    def m(self):", "        pass"];
+    expect(enclosingType(source, loc("/p/w.py", 3, 4))).toBe("Child");
+    expect(enclosingType(source, loc("/p/w.py", 4, 8))).toBe("Child");
+    expect(enclosingType(source, loc("/p/w.py", 5, 8))).toBe("Child");
+  });
+
+  it("searches only the 2000 lines above the target", () => {
+    const source = ["class Outer:", "    class Inner:", "        def m(self):"];
+    while (source.length < 2001) source.push("");
+    source.push("        pass");
+    // Line 2001: the window starts at line 1, so Inner is found and Outer (line 0) is out of range.
+    expect(enclosingType(source, loc("/p/deep.py", 2001, 8))).toBe("Inner");
+
+    const far = ["class Far:", "    def m(self):"];
+    while (far.length < 2002) far.push("");
+    far.push("        pass");
+    // Line 2002: the window starts at line 2, past Far (line 0).
+    expect(enclosingType(far, loc("/p/far.py", 2002, 8))).toBeNull();
+  });
+
+  it("handles an out-of-range target line without reading past the file", () => {
+    const source = ["class A:", "    pass"];
+    expect(enclosingType(source, loc("/p/a.py", 5000, 4))).toBeNull();
+    // Just past the last line (inside the 2000-line window): the body stays open on an empty line.
+    expect(enclosingType(source, loc("/p/a.py", 2, 4))).toBe("A");
+  });
+
+  it("rescans a window whose start lies inside a docstring opened above it", () => {
+    const source = ["class Real:", '    """', "    class Hidden:"];
+    while (source.length < 2005) source.push("    inside the docstring");
+    source.push("class Visible:");
+    source.push("    def m(self):");
+    source.push("        pass");
+    // Line 2007: the window starts at line 7, where the fence opened on line 1 is still open.
+    // Like the original window scan, the window starts fresh and finds Visible.
+    expect(enclosingType(source, loc("/p/f.py", 2007, 8))).toBe("Visible");
+  });
+
+  it("keeps braced Java parity with the shared fixtures", () => {
+    expect(enclosingType(BASE, loc("/p/Base.java", 2, 18))).toBe("Base");
+    expect(enclosingType(CIRCLE, loc("/p/Circle.java", 4, 24))).toBe("Circle");
+    expect(enclosingType(SHAPE, loc(SHAPE_PATH, 2, 19))).toBe("Shape");
+    expect(enclosingType(GO, loc(GO_PATH, 8, 17))).toBe("Square");
+  });
+
+  it("tracks nested and Allman-style braced bodies", () => {
+    const source = [
+      "public class Outer {",
+      "    class Inner {",
+      "        void m() {",
+      '            log("}");',
+      "        }",
+      "    }",
+      "    void after() {}",
+      "}",
+    ];
+    expect(enclosingType(source, loc("/p/Outer.java", 3, 21))).toBe("Inner");
+    expect(enclosingType(source, loc("/p/Outer.java", 6, 16))).toBe("Outer");
+
+    const allman = ["class Allman", "{", "    void m() {}", "}"];
+    expect(enclosingType(allman, loc("/p/Allman.java", 2, 4))).toBe("Allman");
+  });
+
+  it("answers repeated targets on one shared lines array in any order", () => {
+    const python = [
+      "class A:",
+      "    def first(self):",
+      "        pass",
+      "    def second(self):",
+      "        pass",
+      "class B(A):",
+      "    def first(self):",
+      "        pass",
+    ];
+    const targets = [loc("/p/r.py", 2, 8), loc("/p/r.py", 4, 8), loc("/p/r.py", 7, 8), loc("/p/r.py", 2, 8)];
+    const expected = ["A", "A", "B", "A"];
+    expect(targets.map((t) => enclosingType(python, t))).toEqual(expected);
+    expect([...targets].reverse().map((t) => enclosingType(python, t))).toEqual([...expected].reverse());
+
+    // A query on the `{` line before the Allman class opens leaves its next-code cursor at the start.
+    const java = ["class Allman", "{", "    void m() {}", "}"];
+    expect(enclosingType(java, loc("/p/Allman.java", 1, 0))).toBeNull();
+    expect(enclosingType(java, loc("/p/Allman.java", 2, 4))).toBe("Allman");
+    expect(enclosingType(java, loc("/p/Allman.java", 1, 0))).toBeNull();
+  });
+
+  it("names the subclass of an overridden Python method from the target file's lines", async () => {
+    const path = "/p/b.py";
+    const source = [
+      "class Base:",
+      "    def run(self):",
+      "        pass",
+      "class Sub(Base):",
+      "    def run(self):",
+      "        pass",
+    ];
+    const outline = [
+      item("Base", "class", 0, 2, [item("run", "method", 1, 1)], 6),
+      item("Sub", "class", 3, 5, [item("run", "method", 4, 4)], 6),
+    ];
+    const graph: ClassInheritance[] = [
+      { path, line: 0, col: 6, name: "Base", bases: [] },
+      { path, line: 3, col: 6, name: "Sub", bases: ["Base"] },
+    ];
+    const { deps } = pythonServer(graph, { [path]: outline }, { [path]: source });
+    const candidates = markerCandidates(outline, () => "");
+    const cache = emptyCache();
+    await fillMarkers(path, candidates, ALL, deps(), cache);
+    expect(cachedMarkers(candidates, ALL, cache).map((m) => [m.line, m.kind, m.tooltip])).toEqual([
+      [0, "overridden", "Is subclassed by Sub"],
+      [1, "overridden", "Is overridden in Sub"],
+      [4, "overriding", "Overrides method in Base"],
+    ]);
   });
 });
 
