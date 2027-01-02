@@ -140,8 +140,15 @@ class OverviewLane {
       this.scheduleMarksLater();
       return;
     }
-    if (u.docChanged || u.heightChanged || u.viewportChanged) {
+    if (u.docChanged || u.heightChanged) {
       this.schedule(true);
+      return;
+    }
+    // Scrolling moves the viewport, not the document or its line blocks: reuse the cached rows
+    // (the cache gate below re-checks doc, marks, contentHeight, unit and laneHeight) and only
+    // refresh the thumb/caret.
+    if (u.viewportChanged) {
+      this.schedule(false);
       return;
     }
     if (!sameMarks(u.startState.facet(scrollbarMarks), u.state.facet(scrollbarMarks))) this.schedule(true);

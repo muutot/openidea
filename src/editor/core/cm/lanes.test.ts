@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Compartment, EditorSelection, EditorState, type Extension, type SelectionRange } from "@codemirror/state";
-import { EditorView, type BlockInfo } from "@codemirror/view";
+import { EditorView, type BlockInfo, type ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { scrollbarMarks } from "@/editor/api";
 import { overviewLane } from "./lanes";
 import { selectionMatches } from "./selectionMatches";
@@ -100,6 +100,43 @@ describe("overview lane", () => {
     const measured = blockAt.mock.calls.map((call) => call[0] as number);
     expect(measured).not.toContain(markA);
     expect(measured).not.toContain(markB);
+  });
+
+  it("does not measure mark positions again on a viewport-only update", () => {
+    const doc = Array.from({ length: 60 }, (_, i) => `line ${i}`).join("\n");
+    const markA = doc.indexOf("line 10");
+    const markB = doc.indexOf("line 40");
+    const view = mount(
+      doc,
+      scrollbarMarks.of([
+        { from: markA, color: "var(--danger)" },
+        { from: markB, color: "var(--warning)", kind: "thin" },
+      ]),
+    );
+    const blockAt = layoutLines(view, 20);
+    settle(view);
+    const before = markEls(view);
+    expect(before.map((m) => m.dataset.pos)).toEqual([String(markA), String(markB)]);
+    blockAt.mockClear();
+
+    const [plugin] = overviewLane as readonly [ViewPlugin<{ update(update: ViewUpdate): void }>];
+    view.plugin(plugin)!.update({
+      geometryChanged: false,
+      docChanged: false,
+      heightChanged: false,
+      viewportChanged: true,
+      selectionSet: false,
+      startState: view.state,
+      state: view.state,
+    } as unknown as ViewUpdate);
+    flush(view);
+
+    // Scrolling changes neither the document nor its line blocks, so cached rows are reused.
+    const measured = blockAt.mock.calls.map((call) => call[0] as number);
+    expect(measured).not.toContain(markA);
+    expect(measured).not.toContain(markB);
+    expect(markEls(view)[0]).toBe(before[0]);
+    expect(markEls(view)[1]).toBe(before[1]);
   });
 
   it("updates dataset.pos and title when marks change without moving their rows", () => {
