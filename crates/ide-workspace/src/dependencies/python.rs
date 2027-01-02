@@ -23,8 +23,8 @@ fn in_requirements_folder(path: &Path, name: &str) -> bool {
 
 /// Whether every line can be pip's: a `requirements` folder may hold specifications in prose instead.
 fn reads_as_requirements(text: &str) -> bool {
-    logical_lines(text).iter().all(|(line, _)| {
-        let line = strip_comment(line).trim_start();
+    logical_lines(text).all(|(line, _)| {
+        let line = strip_comment(&line).trim_start();
         if let Some(option) = line.strip_prefix('-') {
             return option.strip_prefix('-').unwrap_or(option).starts_with(|c: char| c.is_ascii_alphabetic());
         }
@@ -625,29 +625,50 @@ impl<'a> Utf16<'a> {
     }
 }
 
+/// One kept slice of a physical line inside a logical line: `joined` byte `joined_start`
+/// corresponds to `text` byte `text_start`, for `len` bytes.
+#[derive(Clone, Copy)]
+struct Segment {
+    joined_start: usize,
+    text_start: usize,
+    len: usize,
+}
+
+/// Byte offset in `text` of the joined byte at `joined`, which must lie in a kept segment.
+fn text_offset(segments: &[Segment], joined: usize) -> usize {
+    let segment = segments
+        .iter()
+        .find(|s| joined >= s.joined_start && joined < s.joined_start + s.len)
+        .expect("joined offset lies in a kept segment");
+    segment.text_start + (joined - segment.joined_start)
+}
+
 /// pip's logical lines: a line ending in `\` continues on the next, except a comment line.
-/// Each comes with the byte offset in `text` of every byte it keeps.
-fn logical_lines(text: &str) -> Vec<(String, Vec<usize>)> {
-    let mut out = Vec::new();
+/// Each comes with the segments of `text` it keeps.
+fn logical_lines(text: &str) -> impl Iterator<Item = (String, Vec<Segment>)> + '_ {
+    let mut lines = text.split_inclusive('\n');
     let mut joined = String::new();
-    let mut origin = Vec::new();
-    let mut start = 0;
-    for line in text.split_inclusive('\n') {
-        let body = line.trim_end_matches(['\n', '\r']);
-        let comment = body.trim_start().starts_with('#');
-        let continued = body.ends_with('\\') && !comment;
-        let kept = if continued { &body[..body.len() - 1] } else { body };
-        joined.push_str(kept);
-        origin.extend(start..start + kept.len());
-        start += line.len();
-        if !continued {
-            out.push((std::mem::take(&mut joined), std::mem::take(&mut origin)));
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut start = 0usize;
+    std::iter::from_fn(move || {
+        loop {
+            let Some(line) = lines.next() else {
+                return (!joined.is_empty()).then(|| (std::mem::take(&mut joined), std::mem::take(&mut segments)));
+            };
+            let body = line.trim_end_matches(['\n', '\r']);
+            let comment = body.trim_start().starts_with('#');
+            let continued = body.ends_with('\\') && !comment;
+            let kept = if continued { &body[..body.len() - 1] } else { body };
+            if !kept.is_empty() {
+                segments.push(Segment { joined_start: joined.len(), text_start: start, len: kept.len() });
+                joined.push_str(kept);
+            }
+            start += line.len();
+            if !continued {
+                return Some((std::mem::take(&mut joined), std::mem::take(&mut segments)));
+            }
         }
-    }
-    if !joined.is_empty() {
-        out.push((joined, origin));
-    }
-    out
+    })
 }
 
 /// The line without its comment: `#` at the start or after whitespace.
@@ -777,7 +798,7 @@ fn requirements_txt(
     out: &mut PythonManifest,
 ) {
     let mut utf16 = Utf16::new(text);
-    for (line, origin) in logical_lines(text) {
+    for (line, segments) in logical_lines(text) {
         let content = strip_comment(&line);
         let lead = content.len() - content.trim_start().len();
         let content = content.trim_start();
@@ -816,8 +837,8 @@ fn requirements_txt(
             dependency: ManifestDependency {
                 package,
                 requirement: requirement.to_owned(),
-                from: utf16.at(origin[lead]),
-                to: utf16.at(origin[end - 1] + 1),
+                from: utf16.at(text_offset(&segments, lead)),
+                to: utf16.at(text_offset(&segments, end - 1) + 1),
             },
             install: (!relative_file_url(requirement)).then(|| content.to_owned()),
             specifier: None,
